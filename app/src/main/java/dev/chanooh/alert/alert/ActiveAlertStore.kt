@@ -1,9 +1,18 @@
 package dev.chanooh.alert.alert
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class ActiveAlertStore(context: Context) {
-    private val prefs = context.getSharedPreferences("active_alert", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("active_alert", Context.MODE_PRIVATE)
+
+    init {
+        synchronized(LOCK) {
+            state.value = readIds()
+        }
+    }
 
     fun add(eventId: String) = synchronized(LOCK) {
         if (eventId.isBlank()) return@synchronized
@@ -16,6 +25,10 @@ class ActiveAlertStore(context: Context) {
         eventId in readIds()
     }
 
+    fun list(): List<String> = synchronized(LOCK) {
+        readIds()
+    }
+
     fun remove(eventId: String) = synchronized(LOCK) {
         writeIds(readIds().filterNot { it == eventId })
     }
@@ -23,6 +36,7 @@ class ActiveAlertStore(context: Context) {
     fun drain(): List<String> = synchronized(LOCK) {
         val ids = readIds()
         prefs.edit().remove(KEY_EVENT_IDS).commit()
+        state.value = emptyList()
         ids
     }
 
@@ -34,11 +48,20 @@ class ActiveAlertStore(context: Context) {
         .toList()
 
     private fun writeIds(ids: List<String>) {
-        prefs.edit().putString(KEY_EVENT_IDS, ids.distinct().joinToString("\n")).commit()
+        val unique = ids.distinct()
+        prefs.edit().putString(KEY_EVENT_IDS, unique.joinToString("\n")).commit()
+        state.value = unique
     }
 
-    private companion object {
-        val LOCK = Any()
-        const val KEY_EVENT_IDS = "event_ids"
+    companion object {
+        private val LOCK = Any()
+        private const val KEY_EVENT_IDS = "event_ids"
+        private val state = MutableStateFlow<List<String>>(emptyList())
+
+        val activeIds: StateFlow<List<String>> = state.asStateFlow()
+
+        fun refresh(context: Context) {
+            ActiveAlertStore(context)
+        }
     }
 }

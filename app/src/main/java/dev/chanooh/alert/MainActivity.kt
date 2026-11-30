@@ -1,46 +1,55 @@
 package dev.chanooh.alert
 
-import android.Manifest
-import android.app.NotificationManager
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,482 +59,470 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import dev.chanooh.alert.alarm.AlertRuntimeState
 import dev.chanooh.alert.alarm.CriticalAlarmService
 import dev.chanooh.alert.alarm.UrgentAlertService
+import dev.chanooh.alert.alert.ActiveAlertStore
 import dev.chanooh.alert.alert.AlertHistoryItem
 import dev.chanooh.alert.alert.AlertHistoryStore
-import dev.chanooh.alert.alert.AlertLevel
+import dev.chanooh.alert.alert.AlertTextParser
+import dev.chanooh.alert.alert.InboxFilter
+import dev.chanooh.alert.alert.matchesCleanupPreset
+import dev.chanooh.alert.network.AckWorker
 import dev.chanooh.alert.security.SecretStore
 import dev.chanooh.alert.settings.AppSettings
 import dev.chanooh.alert.settings.SettingsRepository
-import dev.chanooh.alert.settings.TransportMode
-import dev.chanooh.alert.settings.redacted
-import dev.chanooh.alert.transport.MqttTransportService
-import dev.chanooh.alert.transport.RootTransportFiles
+import dev.chanooh.alert.ui.AlertDetailSheet
+import dev.chanooh.alert.ui.CleanupDialog
+import dev.chanooh.alert.ui.MuteControlSheet
+import dev.chanooh.alert.ui.NotificationTab
+import dev.chanooh.alert.ui.SettingsTab
 import dev.chanooh.alert.ui.theme.AlertTheme
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlinx.coroutines.launch
+import dev.chanooh.alert.ui.theme.LocalAlertColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingOpenEventId = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         AlertHistoryStore.init(applicationContext)
-        setContent { AlertTheme { AlertHome() } }
+        ActiveAlertStore.refresh(applicationContext)
+        handleOpenIntent(intent)
+        setContent {
+            AlertTheme {
+                AlertHome(
+                    pendingOpenEventId = pendingOpenEventId,
+                    onConsumedOpenEvent = { pendingOpenEventId.value = null }
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    private fun handleOpenIntent(intent: Intent?) {
+        val eventId = intent?.getStringExtra(EXTRA_OPEN_EVENT_ID)?.trim().orEmpty()
+        if (eventId.isNotBlank()) {
+            pendingOpenEventId.value = eventId
+        }
+    }
+
+    companion object {
+        const val ACTION_OPEN_ALERT = "dev.chanooh.alert.action.OPEN_ALERT"
+        const val EXTRA_OPEN_EVENT_ID = "open_event_id"
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AlertHome() {
+private fun AlertHome(
+    pendingOpenEventId: MutableStateFlow<String?>,
+    onConsumedOpenEvent: () -> Unit
+) {
     val context = LocalContext.current
-    val notificationManager = context.getSystemService(NotificationManager::class.java)
-    val repository = remember { SettingsRepository(context.applicationContext) }
-    val secretStore = remember { SecretStore(context.applicationContext) }
+    val appContext = context.applicationContext
+    val repository = remember { SettingsRepository(appContext) }
+    val secretStore = remember { SecretStore(appContext) }
     val persisted by repository.settings.collectAsState(initial = AppSettings())
     val history by AlertHistoryStore.history.collectAsState()
+    val activeCriticalIds by ActiveAlertStore.activeIds.collectAsState()
+    val ringingState by AlertRuntimeState.ringing.collectAsState()
+    val openEventId by pendingOpenEventId.collectAsState()
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val colors = LocalAlertColors.current
+
     var selectedTab by rememberSaveable { mutableStateOf(0) }
-    var rootStatus by remember { mutableStateOf(RootTransportFiles.status(context)) }
+    var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
+    var searchVisible by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var detailItemId by remember { mutableStateOf<String?>(null) }
+    var showMuteSheet by remember { mutableStateOf(false) }
+    var showCleanupDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    var serverUrl by remember { mutableStateOf("") }
-    var mqttBroker by remember { mutableStateOf("") }
-    var mqttUsername by remember { mutableStateOf("") }
-    var mqttPassword by remember { mutableStateOf("") }
-    var mqttEnabled by remember { mutableStateOf(false) }
-    var transportMode by remember { mutableStateOf(TransportMode.APP_FALLBACK) }
-    var deviceId by remember { mutableStateOf("") }
-    var deviceApiToken by remember { mutableStateOf("") }
-    var deviceHmacSecret by remember { mutableStateOf("") }
-    var volume by remember { mutableStateOf(100f) }
-    var restoreVolume by remember { mutableStateOf(true) }
-    var rootDndOverride by remember { mutableStateOf(false) }
-    var silentMode by remember { mutableStateOf(false) }
-    var loaded by remember { mutableStateOf(false) }
-
-    LaunchedEffect(persisted) {
-        if (!loaded || persisted != AppSettings()) {
-            serverUrl = persisted.serverBaseUrl
-            mqttBroker = persisted.mqttBroker
-            mqttUsername = persisted.mqttUsername
-            mqttEnabled = persisted.mqttEnabled
-            transportMode = persisted.transportMode
-            deviceId = persisted.deviceId
-            mqttPassword = secretStore.getMqttPassword()
-            deviceApiToken = secretStore.getDeviceApiToken()
-            deviceHmacSecret = secretStore.getDeviceHmacSecret()
-            volume = persisted.criticalVolumePercent.toFloat()
-            restoreVolume = persisted.restoreVolumeAfterAck
-            rootDndOverride = persisted.rootDndOverrideEnabled
-            silentMode = persisted.silentModeEnabled
-            loaded = true
-        }
-    }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-
-    val notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    val fullScreenAllowed = Build.VERSION.SDK_INT < 34 || notificationManager.canUseFullScreenIntent()
-    LaunchedEffect(selectedTab, persisted.transportMode) {
-        if (selectedTab != 1 || persisted.transportMode != TransportMode.KERNELSU_ROOT) return@LaunchedEffect
+    LaunchedEffect(Unit) {
         while (true) {
-            rootStatus = RootTransportFiles.status(context)
-            delay(5_000)
+            delay(15_000)
+            nowMillis = System.currentTimeMillis()
         }
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("告警") }) }) { padding ->
+    LaunchedEffect(openEventId, history) {
+        val targetId = openEventId ?: return@LaunchedEffect
+        selectedTab = 0
+        val target = history.firstOrNull { it.id == targetId }
+        if (target != null) {
+            AlertHistoryStore.markRead(appContext, target.id)
+            detailItemId = target.id
+            onConsumedOpenEvent()
+        } else {
+            onConsumedOpenEvent()
+        }
+    }
+
+    val filteredHistory = remember(history, selectedFilter, searchQuery) {
+        AlertTextParser.filterHistory(history, selectedFilter, searchQuery)
+    }
+    val unreadCount = remember(history) { history.count { !it.read } }
+    val detailItem = remember(detailItemId, history) {
+        detailItemId?.let { id -> history.firstOrNull { it.id == id } }
+    }
+    val isSilent = persisted.isEffectivelySilent(nowMillis)
+
+    fun showFeedback(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    fun deleteWithUndo(removed: List<AlertHistoryItem>, message: String) {
+        if (removed.isEmpty()) return
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                AlertHistoryStore.restore(appContext, removed)
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (selectionMode) "已选 ${selectedIds.size} 条" else "告警",
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!selectionMode && selectedTab == 0 && unreadCount > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "$unreadCount 未读",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    if (selectedTab == 0 && !selectionMode) {
+                        IconButton(onClick = {
+                            searchVisible = !searchVisible
+                            if (!searchVisible) searchQuery = ""
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索")
+                        }
+                    }
+
+                    IconButton(onClick = { showMuteSheet = true }) {
+                        Icon(
+                            imageVector = if (isSilent) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = "静音控制",
+                            tint = if (isSilent) colors.mutedBannerFg else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (selectedTab == 0 && !selectionMode) {
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("全部标为已读") },
+                                    leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                    enabled = unreadCount > 0,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val count = AlertHistoryStore.markAllRead(appContext)
+                                        if (count > 0) showFeedback("已将 $count 条通知标为已读")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("多选管理") },
+                                    leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                                    enabled = filteredHistory.isNotEmpty(),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        selectionMode = true
+                                        selectedIds = emptySet()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("快捷清理历史") },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+                                    enabled = history.isNotEmpty(),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showCleanupDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
         ) {
-            TabRow(selectedTabIndex = selectedTab) {
+            PrimaryTabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("通知") }
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Notifications,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("通知", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 )
                 Tab(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("设置") }
+                    onClick = {
+                        selectedTab = 1
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("设置", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 )
             }
 
             if (selectedTab == 0) {
                 NotificationTab(
                     history = history,
-                    modifier = Modifier.weight(1f),
-                    onDelete = { eventId -> AlertHistoryStore.delete(context, eventId) },
+                    filteredHistory = filteredHistory,
+                    selectedFilter = selectedFilter,
+                    onSelectFilter = { selectedFilter = it },
+                    searchVisible = searchVisible,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onCloseSearch = {
+                        searchQuery = ""
+                        searchVisible = false
+                    },
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    onEnterSelection = { firstId ->
+                        selectionMode = true
+                        selectedIds = setOf(firstId)
+                    },
+                    onToggleSelect = { id ->
+                        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                        if (selectedIds.isEmpty() && selectionMode) {
+                            selectionMode = false
+                        }
+                    },
+                    onSelectAllVisible = {
+                        val visibleIds = filteredHistory.map { it.id }.toSet()
+                        selectedIds = if (selectedIds.containsAll(visibleIds) && visibleIds.isNotEmpty()) {
+                            emptySet()
+                        } else {
+                            visibleIds
+                        }
+                    },
+                    onCancelSelection = {
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    onDeleteSelected = {
+                        if (selectedIds.isNotEmpty()) showBatchDeleteConfirm = true
+                    },
+                    ringingState = ringingState,
+                    activeCriticalIds = activeCriticalIds,
+                    settings = persisted,
+                    nowMillis = nowMillis,
+                    onAcknowledgeAllCritical = {
+                        val eventIds = ActiveAlertStore(appContext).drain()
+                        eventIds.forEach { eventId -> AckWorker.acknowledge(appContext, eventId) }
+                        AlertHistoryStore.markAcknowledged(appContext, eventIds, alsoMarkRead = true)
+                        CriticalAlarmService.stop(appContext)
+                        showFeedback("已确认并停止 Critical 告警")
+                    },
                     onStopRinging = {
-                        CriticalAlarmService.stop(context)
-                        UrgentAlertService.stop(context)
-                    }
+                        CriticalAlarmService.stop(appContext)
+                        UrgentAlertService.stop(appContext)
+                        showFeedback("已停止当前响铃")
+                    },
+                    onResumeSound = {
+                        scope.launch {
+                            repository.updateMute(silentModeEnabled = false, muteUntilMillis = 0L)
+                            nowMillis = System.currentTimeMillis()
+                            showFeedback("已恢复正常响铃")
+                        }
+                    },
+                    onOpenDetail = { item ->
+                        AlertHistoryStore.markRead(appContext, item.id)
+                        detailItemId = item.id
+                    },
+                    modifier = Modifier.weight(1f)
                 )
             } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                SettingsTab(
+                    persisted = persisted,
+                    repository = repository,
+                    secretStore = secretStore,
+                    nowMillis = nowMillis,
+                    onFeedback = ::showFeedback,
+                    onOpenMuteSheet = { showMuteSheet = true },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    detailItem?.let { item ->
+        AlertDetailSheet(
+            item = item,
+            onDismiss = { detailItemId = null },
+            onAcknowledgeCritical = { eventId ->
+                val store = ActiveAlertStore(appContext)
+                store.remove(eventId)
+                AckWorker.acknowledge(appContext, eventId)
+                AlertHistoryStore.markAcknowledged(appContext, listOf(eventId), alsoMarkRead = true)
+                if (store.list().isEmpty()) {
+                    CriticalAlarmService.stop(appContext)
+                }
+                showFeedback("已确认 Critical 告警")
+            },
+            onDeleteConfirmed = { removedItem ->
+                val removed = AlertHistoryStore.delete(appContext, removedItem.id)
+                if (removed != null) {
+                    deleteWithUndo(listOf(removed), "已删除通知")
+                }
+            },
+            onFeedback = ::showFeedback
+        )
+    }
+
+    if (showMuteSheet) {
+        MuteControlSheet(
+            settings = persisted,
+            nowMillis = nowMillis,
+            onDismiss = { showMuteSheet = false },
+            onSelectNormal = {
+                scope.launch {
+                    repository.updateMute(silentModeEnabled = false, muteUntilMillis = 0L)
+                    nowMillis = System.currentTimeMillis()
+                    showFeedback("已恢复正常响铃")
+                }
+            },
+            onSelectTemporaryMinutes = { minutes ->
+                scope.launch {
+                    val now = System.currentTimeMillis()
+                    val until = now + minutes * 60_000L
+                    repository.updateMute(silentModeEnabled = false, muteUntilMillis = until)
+                    nowMillis = now
+                    showFeedback("已临时静音 ${AlertTextParser.formatRemainingMute(minutes * 60_000L)}")
+                }
+            },
+            onSelectPermanentSilent = {
+                scope.launch {
+                    repository.updateMute(silentModeEnabled = true, muteUntilMillis = 0L)
+                    nowMillis = System.currentTimeMillis()
+                    showFeedback("已开启持续静音")
+                }
+            }
+        )
+    }
+
+    if (showCleanupDialog) {
+        CleanupDialog(
+            history = history,
+            nowMillis = nowMillis,
+            onDismiss = { showCleanupDialog = false },
+            onConfirmPreset = { preset ->
+                val removed = AlertHistoryStore.clearMatching(appContext) { item ->
+                    matchesCleanupPreset(item, preset, nowMillis)
+                }
+                if (removed.isNotEmpty()) {
+                    deleteWithUndo(removed, "已清理 ${removed.size} 条历史记录")
+                }
+            }
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        val idsToDelete = selectedIds
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("删除已选中的 ${idsToDelete.size} 条通知？") },
+            text = { Text("删除后可在底部提示栏立即撤销恢复。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBatchDeleteConfirm = false
+                        val removed = AlertHistoryStore.deleteMany(appContext, idsToDelete)
+                        selectionMode = false
+                        selectedIds = emptySet()
+                        deleteWithUndo(removed, "已删除 ${removed.size} 条通知")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    StatusCard(
-                        serverConfigured = persisted.serverBaseUrl.isNotBlank(),
-                        mqttConfigured = persisted.mqttBroker.isNotBlank() && persisted.deviceId.isNotBlank(),
-                        dndAccess = notificationManager.isNotificationPolicyAccessGranted,
-                        notificationsAllowed = notificationsAllowed,
-                        fullScreenAllowed = fullScreenAllowed,
-                        transportMode = persisted.transportMode,
-                        rootStatus = rootStatus.display()
-                    )
-
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("连接设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "地址只在本机填写。密钥由 Android Keystore 加密保存，永远不会提交到 Git。",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        serverUrl, { serverUrl = it }, Modifier.fillMaxWidth(),
-                        label = { Text("服务器地址") }, placeholder = { Text("https://your-server.example") }, singleLine = true
-                    )
-                    OutlinedTextField(
-                        mqttBroker, { mqttBroker = it }, Modifier.fillMaxWidth(),
-                        label = { Text("MQTT 代理地址") }, placeholder = { Text("mqtts://broker.example:8883") }, singleLine = true
-                    )
-                    OutlinedTextField(
-                        mqttUsername, { mqttUsername = it }, Modifier.fillMaxWidth(),
-                        label = { Text("MQTT 用户名（可选）") }, singleLine = true
-                    )
-                    SecretField("MQTT 密码（可选）", mqttPassword) { mqttPassword = it }
-                    SecretField("设备 ID", deviceId) { deviceId = it }
-                    SecretField("设备 API Token", deviceApiToken) { deviceApiToken = it }
-                    SecretField("设备 HMAC 密钥", deviceHmacSecret) { deviceHmacSecret = it }
-                    Text("已保存设备：${persisted.deviceId.redacted()}", style = MaterialTheme.typography.bodySmall)
-
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("自建 MQTT 通道")
-                            Text("300 秒保活 · QoS 1 · 事件签名", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Switch(checked = mqttEnabled, onCheckedChange = { mqttEnabled = it })
-                    }
-
-                    Text("传输运行方式", style = MaterialTheme.typography.titleSmall)
-                    TransportMode.entries.forEach { mode ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = transportMode == mode, onClick = { transportMode = mode })
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Text(if (mode == TransportMode.KERNELSU_ROOT) "KernelSU 接管（推荐）" else "App MQTT 备用")
-                                Text(
-                                    if (mode == TransportMode.KERNELSU_ROOT)
-                                        "模块持有 MQTT；App 仅在收到签名事件时短暂唤醒。请先刷入 Guardian 0.4。"
-                                    else
-                                        "Android 前台服务持有 MQTT，适用于未安装模块或排障。",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
-                    Text("Critical 音量：${volume.toInt()}%")
-                    Slider(value = volume, onValueChange = { volume = it }, valueRange = 10f..100f)
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("ACK 后恢复闹钟音量", modifier = Modifier.weight(1f))
-                        Switch(checked = restoreVolume, onCheckedChange = { restoreVolume = it })
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Root 免打扰覆盖")
-                            Text(
-                                "可选的 KernelSU 路径。Critical 告警期间会临时关闭免打扰，并在 ACK 后恢复原有级别。请先在 KernelSU 中授予告警应用 Root 权限。",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Switch(checked = rootDndOverride, onCheckedChange = { rootDndOverride = it })
-                    }
-
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("静音模式")
-                            Text(
-                                "开启期间仍显示通知，但不播放 Urgent/Critical 响铃、震动或调高音量。持续到手动关闭。",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Switch(checked = silentMode, onCheckedChange = { silentMode = it })
-                    }
-
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                secretStore.setMqttPassword(mqttPassword)
-                                secretStore.setDeviceApiToken(deviceApiToken)
-                                secretStore.setDeviceHmacSecret(deviceHmacSecret)
-                                val saved = AppSettings(
-                                    serverBaseUrl = serverUrl,
-                                    mqttBroker = mqttBroker,
-                                    mqttUsername = mqttUsername,
-                                    mqttEnabled = mqttEnabled,
-                                    transportMode = transportMode,
-                                    deviceId = deviceId,
-                                    criticalVolumePercent = volume.toInt(),
-                                    restoreVolumeAfterAck = restoreVolume,
-                                    rootDndOverrideEnabled = rootDndOverride,
-                                    silentModeEnabled = silentMode
-                                )
-                                repository.save(saved)
-                                RootTransportFiles.sync(context, saved, secretStore)
-                                if (mqttEnabled && transportMode == TransportMode.APP_FALLBACK) {
-                                    MqttTransportService.start(context)
-                                } else {
-                                    MqttTransportService.stop(context)
-                                }
-                            }
-                        }
-                    ) { Text("保存并应用") }
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("取消")
                 }
             }
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("可靠性权限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Button(
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= 33) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            })
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("通知权限") }
-                    Button(
-                        onClick = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("免打扰访问权限") }
-                    if (Build.VERSION.SDK_INT >= 34) {
-                        Button(
-                            onClick = {
-                                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                })
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("全屏提醒权限") }
-                    }
-                }
-            }
-
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    CriticalAlarmService.start(
-                        context = context,
-                        title = "Critical 测试",
-                        message = "锁定屏幕、开启免打扰并静音普通通知，以验证告警路径。",
-                        volumePercent = persisted.criticalVolumePercent,
-                        restoreVolume = persisted.restoreVolumeAfterAck,
-                        rootDndOverride = persisted.rootDndOverrideEnabled,
-                        silentMode = persisted.silentModeEnabled
-                    )
-                }
-            ) { Text("测试 Critical 告警") }
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-}
-}
-
-@Composable
-private fun NotificationTab(
-    history: List<AlertHistoryItem>,
-    onDelete: (String) -> Unit,
-    onStopRinging: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (history.isEmpty()) {
-        Column(
-            modifier = modifier.fillMaxWidth().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("暂无通知", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text("收到告警后，详细内容会显示在这里。", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onStopRinging) { Text("停止当前响铃") }
-        }
-        return
-    }
-
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("最近通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Button(onClick = onStopRinging) { Text("停止当前响铃") }
-        }
-        history.forEach { item ->
-            var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = levelLabel(item.level),
-                            color = if (item.level == AlertLevel.CRITICAL) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (item.acknowledged) "已确认" else "等待确认",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = item.message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = if (expanded) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (item.message.length > 140) {
-                        TextButton(onClick = { expanded = !expanded }) {
-                            Text(if (expanded) "收起" else "展开全文")
-                        }
-                    }
-                    Text(
-                        text = formatTimestamp(item.createdAt),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = { onDelete(item.id) }) { Text("删除") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun levelLabel(level: AlertLevel): String = when (level) {
-    AlertLevel.INFO -> "Info 通知"
-    AlertLevel.WARNING -> "Warning 告警"
-    AlertLevel.URGENT -> "Urgent 告警"
-    AlertLevel.CRITICAL -> "Critical 告警"
-}
-
-private fun formatTimestamp(timestamp: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
-
-@Composable
-private fun SecretField(label: String, value: String, onValueChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        visualTransformation = PasswordVisualTransformation(),
-        singleLine = true
-    )
-}
-
-@Composable
-private fun StatusCard(
-    serverConfigured: Boolean,
-    mqttConfigured: Boolean,
-    dndAccess: Boolean,
-    notificationsAllowed: Boolean,
-    fullScreenAllowed: Boolean,
-    transportMode: TransportMode,
-    rootStatus: String
-) {
-    val armed = serverConfigured && mqttConfigured && dndAccess && notificationsAllowed && fullScreenAllowed
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("系统状态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            StatusLine("服务器", serverConfigured)
-            StatusLine("MQTT", mqttConfigured)
-            Text(
-                if (transportMode == TransportMode.KERNELSU_ROOT) "传输：$rootStatus" else "传输：App MQTT 备用模式",
-                style = MaterialTheme.typography.bodySmall
-            )
-            StatusLine("通知", notificationsAllowed)
-            StatusLine("免打扰权限", dndAccess)
-            StatusLine("全屏提醒", fullScreenAllowed)
-            Text(
-                if (armed) "已就绪" else "需要设置",
-                color = if (armed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusLine(label: String, ok: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label)
-        Text(if (ok) "正常" else "需要处理", fontWeight = FontWeight.Medium)
+        )
     }
 }

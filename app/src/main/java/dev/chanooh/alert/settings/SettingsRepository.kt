@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +24,7 @@ class SettingsRepository(private val context: Context) {
         val restoreVolumeAfterAck = booleanPreferencesKey("restore_volume_after_ack")
         val rootDndOverrideEnabled = booleanPreferencesKey("root_dnd_override_enabled")
         val silentModeEnabled = booleanPreferencesKey("silent_mode_enabled")
+        val muteUntilMillis = longPreferencesKey("mute_until_millis")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -38,7 +40,8 @@ class SettingsRepository(private val context: Context) {
             criticalVolumePercent = prefs[Keys.criticalVolumePercent] ?: 100,
             restoreVolumeAfterAck = prefs[Keys.restoreVolumeAfterAck] ?: true,
             rootDndOverrideEnabled = prefs[Keys.rootDndOverrideEnabled] ?: false,
-            silentModeEnabled = prefs[Keys.silentModeEnabled] ?: false
+            silentModeEnabled = prefs[Keys.silentModeEnabled] ?: false,
+            muteUntilMillis = prefs[Keys.muteUntilMillis] ?: 0L
         )
     }
 
@@ -54,6 +57,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.restoreVolumeAfterAck] = settings.restoreVolumeAfterAck
             prefs[Keys.rootDndOverrideEnabled] = settings.rootDndOverrideEnabled
             prefs[Keys.silentModeEnabled] = settings.silentModeEnabled
+            prefs[Keys.muteUntilMillis] = settings.muteUntilMillis.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun updateMute(silentModeEnabled: Boolean, muteUntilMillis: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.silentModeEnabled] = silentModeEnabled
+            prefs[Keys.muteUntilMillis] = muteUntilMillis.coerceAtLeast(0L)
         }
     }
 }

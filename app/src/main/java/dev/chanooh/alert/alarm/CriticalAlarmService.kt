@@ -59,6 +59,7 @@ class CriticalAlarmService : Service() {
             dndRestoreMode = RootDndController.overrideIfNeeded(applicationContext)
         }
 
+        AlertRuntimeState.setCritical(active = true, title = title)
         if (!silentMode) {
             raiseAlarmVolume(volumePercent)
             startVibration()
@@ -177,6 +178,7 @@ class CriticalAlarmService : Service() {
     }
 
     private fun cleanup() {
+        AlertRuntimeState.setCritical(active = false)
         mediaPlayer?.runCatching { stop() }
         mediaPlayer?.release()
         mediaPlayer = null

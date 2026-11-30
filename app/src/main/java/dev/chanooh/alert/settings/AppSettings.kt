@@ -10,8 +10,15 @@ data class AppSettings(
     val criticalVolumePercent: Int = 100,
     val restoreVolumeAfterAck: Boolean = true,
     val rootDndOverrideEnabled: Boolean = false,
-    val silentModeEnabled: Boolean = false
-)
+    val silentModeEnabled: Boolean = false,
+    val muteUntilMillis: Long = 0L
+) {
+    fun isEffectivelySilent(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        silentModeEnabled || muteUntilMillis > nowMillis
+
+    fun remainingMuteMillis(nowMillis: Long = System.currentTimeMillis()): Long =
+        (muteUntilMillis - nowMillis).coerceAtLeast(0L)
+}
 
 enum class TransportMode {
     /** The original Android foreground MQTT client. Safe migration default. */
