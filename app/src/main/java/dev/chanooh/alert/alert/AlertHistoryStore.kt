@@ -14,7 +14,8 @@ data class AlertHistoryItem(
     val message: String,
     val createdAt: Long,
     val acknowledged: Boolean,
-    val read: Boolean = false
+    val read: Boolean = false,
+    val trade: AlertTradeContext? = null
 )
 
 /**
@@ -52,7 +53,8 @@ object AlertHistoryStore {
                 message = event.message,
                 createdAt = event.createdAt,
                 acknowledged = existing?.acknowledged ?: false,
-                read = existing?.read ?: false
+                read = existing?.read ?: false,
+                trade = event.trade
             )
             val updated = (current.filterNot { it.id == event.id } + item)
                 .sortedByDescending { it.createdAt }
@@ -182,7 +184,8 @@ object AlertHistoryStore {
                             message = item.getString("message"),
                             createdAt = item.getLong("createdAt"),
                             acknowledged = acknowledged,
-                            read = item.optBoolean("read", acknowledged)
+                            read = item.optBoolean("read", acknowledged),
+                            trade = item.optJSONObject("trade")?.let(AlertTradeContext::fromJson)
                         )
                     )
                 }
@@ -202,6 +205,7 @@ object AlertHistoryStore {
                     .put("createdAt", item.createdAt)
                     .put("acknowledged", item.acknowledged)
                     .put("read", item.read)
+                    .apply { item.trade?.let { put("trade", it.json()) } }
             )
         }
         check(preferences!!.edit().putString(KEY_ITEMS, json.toString()).commit()) {

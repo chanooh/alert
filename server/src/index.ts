@@ -3,6 +3,7 @@ import express from "express";
 import { AlertMqttPublisher } from "./mqtt.js";
 import {
   secureEqual,
+  parseTradeContext,
   signAlert,
   type SignedAcknowledgement,
   type SignedAlert,
@@ -81,6 +82,9 @@ app.post("/api/alerts", async (req, res) => {
     res.status(400).json({ error: "payload too large" });
     return;
   }
+  let trade;
+  try { trade = parseTradeContext(req.body?.trade); }
+  catch { res.status(400).json({ error: "invalid trade context" }); return; }
 
   const unsigned = {
     id: randomUUID(),
@@ -89,6 +93,7 @@ app.post("/api/alerts", async (req, res) => {
     title,
     message,
     createdAt: Date.now(),
+    ...(trade ? { trade } : {}),
   };
   const alert = signAlert(unsigned, hmacSecret);
   await store.add(alert);

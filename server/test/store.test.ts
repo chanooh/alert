@@ -6,6 +6,24 @@ import test from "node:test";
 import { signAlert } from "../src/security.js";
 import { AlertStore } from "../src/store.js";
 
+test("structured trade context survives persistence and retry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alert-trade-store-"));
+  const file = join(dir, "alerts.json");
+  try {
+    const trade = {version:1 as const, chainId:33002, txHash:"0x"+"a".repeat(64),
+      wallet:"0x"+"b".repeat(40), token:"0x"+"c".repeat(40), target:"", kind:"curve-candidate"};
+    const alert = signAlert({id:"id",deviceId:"device",level:"warning",createdAt:1,
+      title:"title",message:"message",trade},"secret");
+    const store = new AlertStore(file);
+    await store.init();
+    await store.add(alert);
+    const restored = new AlertStore(file);
+    await restored.init();
+    assert.deepEqual(restored.get("id")?.trade, trade);
+    assert.deepEqual(restored.pendingForRetry(1)[0]?.trade, trade);
+  } finally { await rm(dir, {recursive:true,force:true}); }
+});
+
 test("store persists pending state, retry metadata, and ACK", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alert-store-"));
   const file = join(dir, "alerts.json");

@@ -2,6 +2,7 @@ package dev.chanooh.alert.security
 
 import dev.chanooh.alert.alert.AlertEvent
 import dev.chanooh.alert.alert.AlertLevel
+import dev.chanooh.alert.alert.AlertTradeContext
 import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -10,6 +11,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlertVerifierTest {
+    @Test
+    fun acceptsServerTradeVectorAndRejectsTampering() {
+        val trade = AlertTradeContext(
+            version = 1, chainId = 33002, txHash = "0x" + "a".repeat(64),
+            wallet = "0x" + "b".repeat(40), token = "0x" + "c".repeat(40),
+            target = "", kind = "curve-candidate"
+        )
+        val event = AlertEvent(
+            id = "id", deviceId = "device", level = AlertLevel.WARNING, createdAt = 1,
+            title = "title", message = "message",
+            signature = "3b0baa563069d161883ee2e207511a88dd5b091843d5b938b0ec6eab62910c8b",
+            trade = trade
+        )
+        assertTrue(AlertVerifier.verify(event, "device", "secret", 1))
+        assertFalse(AlertVerifier.verify(event.copy(trade = trade.copy(chainId = 56)), "device", "secret", 1))
+        assertFalse(AlertVerifier.verify(event.copy(trade = trade.copy(target = "0x" + "d".repeat(40))), "device", "secret", 1))
+    }
+
     @Test
     fun acceptsMatchingDeviceAndSignature() {
         val event = signedEvent(deviceId = "device-test", secret = "test-secret")
