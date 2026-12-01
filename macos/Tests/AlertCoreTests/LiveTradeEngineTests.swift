@@ -3,6 +3,44 @@ import XCTest
 @testable import AlertCore
 
 final class LiveTradeEngineTests: XCTestCase {
+    func testApprovalSettingsAndPostApprovalStatusReachApp() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let capture = dir.appendingPathComponent("execute.json"), script = dir.appendingPathComponent("worker.sh")
+        let token = "0x" + String(repeating: "c", count: 40), hash = "0x" + String(repeating: "a", count: 64)
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"analyze"'*) printf '{"id":"%s","ok":true,"result":{"analysisId":"fixture","token":"TOKEN","sourceTxHash":"HASH","canExecute":true,"payment":{"kind":"native"}}}\n' "$id" ;;
+            *'"execute"'*) printf '%s' "$line" > 'CAPTURE'; printf '{"id":"%s","ok":true,"result":{"status":"confirmed","stage":"buy","assetReceived":{"status":"received"},"postApproval":{"status":"failed","reason":"approval failed"},"txHash":"HASH"}}\n' "$id" ;;
+            *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "CAPTURE", with: capture.path).replacingOccurrences(of: "TOKEN", with: token).replacingOccurrences(of: "HASH", with: hash)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let registry = dir.appendingPathComponent("registry.json")
+        try "{\"chains\":[]}".write(to: registry, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: registry)
+        var settings = TradeSettings(walletVaultDirectory: dir.path)
+        settings.setProfile(ChainTradeProfile(rpcUrl: "https://example.invalid", quickAmounts: ["1"]), for: .bsc)
+        settings.approvalMode = .unlimited
+        settings.preApproveAfterBuy = true
+        let trade = AlertTradeContext(chainId: 56, txHash: hash, wallet: "0x" + String(repeating: "b", count: 40), token: token, target: "", kind: "curve-buy")
+        let alert = AlertHistoryItem(id: "approval", level: .warning, title: "test", message: "", createdAt: 1, trade: trade)
+        let analysis = await engine.analyze(alert: alert, chainOverride: .bsc, route: .innerCurve, amountText: "1", settings: settings)
+        let request = TradeExecutionRequest(alertId: alert.id, chain: .bsc, route: .innerCurve, side: .buy, amountOrPercent: "1", slippage: .fastZero, gas: .fast, sourceTxHash: hash, tokenAddress: token, analysisId: analysis.analysisId)
+        let result = await engine.execute(request, settings: settings)
+        if case .confirmedWithNotice(let tx, _, let notice) = result {
+            XCTAssertEqual(tx, hash); XCTAssertTrue(notice.contains("预授权未完成"))
+        } else { XCTFail("Confirmed buy with failed approval must remain confirmed") }
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: capture)) as? [String: Any])
+        let params = try XCTUnwrap(payload["params"] as? [String: Any])
+        XCTAssertEqual(params["approvalMode"] as? String, "unlimited")
+        XCTAssertEqual(params["preApproveAfterBuy"] as? Bool, true)
+    }
+
     func testCustomNativeDecimalsReachWorkerConfiguration() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

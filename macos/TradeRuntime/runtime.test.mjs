@@ -386,6 +386,18 @@ test('outer quote uses exact buy amount and sell percentage without signing', as
   } finally {ctx.cleanup()}
 });
 
+test('holding estimate quotes the entire live token balance without signing', async () => {
+  const pool=fixture(), seen=[];
+  const api={chain:async()=>({dexTokenApproveAddress:entry}),swap:async p=>(seen.push(p),{output:'1234567',outputDecimals:6,outputSymbol:'ETH',priceImpact:'0.2',dexes:['DEX']})};
+  const ctx=await setup(pool,()=>api);
+  try {
+    const quote=await ctx.runtime.holdingQuote({chainId:777,token});
+    assert.equal(quote.output,'1.234567'); assert.equal(seen[0].from,token); assert.equal(seen[0].to,NATIVE);
+    assert.equal(seen[0].amount,10n**24n); assert.equal(pool.sends.length,0);
+    assert.equal(ctx.runtime.analyses.size,0);
+  } finally {ctx.cleanup();}
+});
+
 test('unknown broadcast can only be released explicitly after transaction and nonce checks', async () => {
   const pool=fixture(), ctx=await setup(pool);
   try {
@@ -672,6 +684,57 @@ test('ERC20 exact approval with reset, correct decimals and simulation after app
     assert.equal(gen.decodeFunctionData('buy', pool.sends[2].data).amountIn, 1250000n);
     await assert.rejects(ctx.runtime.execute({ analysisId: a.analysisId, amount: '0.0000001' }), { code: 'INVALID_AMOUNT' });
   } finally { ctx.cleanup(); }
+});
+
+test('explicit unlimited approval uses uint256 max', async () => {
+  const pool=fixture({erc:true}), ctx=await setup(pool);
+  try {
+    const a=await ctx.runtime.analyze({chainId:777,txHash:H('1')});
+    const result=await ctx.runtime.execute({analysisId:a.analysisId,amount:'1',approvalMode:'unlimited'});
+    assert.equal(result.status,'confirmed');
+    assert.equal(erc20.decodeFunctionData('approve',pool.sends[0].data)[1],(1n<<256n)-1n);
+  } finally {ctx.cleanup();}
+});
+
+test('post-buy approval follows verified receipt and uses requested allowance policy', async () => {
+  for(const mode of ['exact','unlimited']) {
+    const pool=fixture();
+    const api={chain:async()=>({dexTokenApproveAddress:entry}),approval:async({expectedSpender})=>expectedSpender,
+      swap:async({amount})=>({to:entry,data:'0x12345678',value:amount})};
+    const ctx=await setup(pool,()=>api);
+    try {
+      const a=await ctx.runtime.outerAnalyze({chainId:777,token});
+      const result=await ctx.runtime.execute({analysisId:a.analysisId,side:'buy',amount:'0.01',approvalMode:mode,preApproveAfterBuy:true});
+      assert.equal(result.status,'confirmed'); assert.equal(result.postApproval.status,'confirmed');
+      assert.equal(pool.sends.length,2);
+      assert.equal(pool.sends[1].to.toLowerCase(),token);
+      assert.equal(erc20.decodeFunctionData('approve',pool.sends[1].data)[1],mode==='unlimited'?(1n<<256n)-1n:10n**24n);
+    } finally {ctx.cleanup();}
+  }
+});
+
+test('post-buy approval never sends for pending or unverified buys', async () => {
+  const pool=fixture(), api={chain:async()=>({dexTokenApproveAddress:entry}),approval:async({expectedSpender})=>expectedSpender,
+    swap:async({amount})=>({to:entry,data:'0x12345678',value:amount})};
+  const ctx=await setup(pool,()=>api);
+  try {
+    pool.noReceiptTransfer=true;
+    const a=await ctx.runtime.outerAnalyze({chainId:777,token});
+    const result=await ctx.runtime.execute({analysisId:a.analysisId,side:'buy',amount:'0.01',preApproveAfterBuy:true});
+    assert.equal(result.postApproval.status,'not_started'); assert.equal(pool.sends.length,1);
+  } finally {ctx.cleanup();}
+});
+
+test('post-buy approval failure preserves the successful buy result', async () => {
+  const pool=fixture(), api={chain:async()=>({dexTokenApproveAddress:entry}),approval:async()=>{throw Error('unavailable')},
+    swap:async({amount})=>({to:entry,data:'0x12345678',value:amount})};
+  const ctx=await setup(pool,()=>api);
+  try {
+    const a=await ctx.runtime.outerAnalyze({chainId:777,token});
+    const result=await ctx.runtime.execute({analysisId:a.analysisId,side:'buy',amount:'0.01',preApproveAfterBuy:true});
+    assert.equal(result.status,'confirmed'); assert.equal(result.assetReceived.status,'received');
+    assert.equal(result.postApproval.status,'failed'); assert.equal(pool.sends.length,1);
+  } finally {ctx.cleanup();}
 });
 
 test('unknown broadcast is durable, restart blocks until hash is observed, never resends', async () => {

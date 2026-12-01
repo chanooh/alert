@@ -12,6 +12,7 @@ public protocol TradeEngine: Sendable {
     func inspectUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> UnresolvedInspection
     func releaseUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> String
     func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String
+    func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String
     func analyze(
         alert: AlertHistoryItem,
         chainOverride: TradeChain?,
@@ -39,6 +40,7 @@ public extension TradeEngine {
     func inspectUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> UnresolvedInspection { .init(summary: "此引擎不支持查询", canRelease: false) }
     func releaseUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> String { "此引擎不支持解除" }
     func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String { "报价不可用" }
+    func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String { "估值不可用" }
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
     func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot { TradePortfolioSnapshot() }

@@ -365,12 +365,6 @@ struct SettingsSheetView: View {
                             Text("ERC-20 授权模式")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text("骨架")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.secondary.opacity(0.16), in: Capsule())
-                                .foregroundStyle(.secondary)
                         }
                         Picker("", selection: Binding(
                             get: { tradeDraft.resolvedApprovalMode },
@@ -383,10 +377,12 @@ struct SettingsSheetView: View {
                         .pickerStyle(.segmented)
                     }
 
-                    Toggle("买入确认后自动后台预授权卖出合约（抢卖快 1 个块 · 待接入）", isOn: Binding(
+                    Toggle("买入确认且到账核实后预授权卖出合约", isOn: Binding(
                         get: { tradeDraft.resolvedPreApproveAfterBuy },
                         set: { tradeDraft.preApproveAfterBuy = $0 }
                     ))
+                    Text("无限授权允许合约在额度内使用代币。买入等待超时或到账未核实时不会自动预授权。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 .padding(8)
             }

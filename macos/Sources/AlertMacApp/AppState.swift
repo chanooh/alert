@@ -352,6 +352,10 @@ final class AppState: ObservableObject {
         await tradeEngine.outerQuote(analysisId:analysisId,side:side,amount:amount,slippage:slippage,settings:config.trade)
     }
 
+    func holdingQuote(chainId: Int, token: String) async -> String {
+        await tradeEngine.holdingQuote(chainId: chainId, token: token, settings: config.trade)
+    }
+
     func executeTrade(_ request: TradeExecutionRequest, settings: TradeSettings) async -> TradeExecutionStatus {
         await tradeEngine.execute(request, settings: settings)
     }

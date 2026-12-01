@@ -291,7 +291,7 @@ final class TradeCardViewModel: ObservableObject {
                 feeTag: "已接入",
                 statusText: okxReady ? "实盘可用" : "待解析",
                 isAvailable: okxReady,
-                isRecommended: okxReady
+                isRecommended: false
             )
         )
         return rows
@@ -316,7 +316,7 @@ final class TradeCardViewModel: ObservableObject {
 
     var analysisState: TradeSimulationState {
         if routeMode == .outerDex && !outerProvider.isBackendWired {
-            return .stub(note: "「\(outerProvider.shortLabel)」UI 骨架就绪 · 逻辑待接入（切「自动最优」或「OKX」可实盘）")
+            return .stub(note: "「\(outerProvider.shortLabel)」尚未接入，请切换 OKX")
         }
         if !hasTrustedTrade {
             return .warning(note: routeMode == .innerCurve ? "请粘贴来源交易哈希（代币地址可留空）" : "请填写代币合约地址（CA）")
@@ -826,7 +826,7 @@ final class TradeCardViewModel: ObservableObject {
             guard self.boundAlert?.id == alertID else { return }
             let existingHashes = Set(self.executions.compactMap { rec -> String? in
                 switch rec.status {
-                case .submitted(let h, _), .confirmed(let h, _): return h.lowercased()
+                case .submitted(let h, _), .confirmed(let h, _), .confirmedWithNotice(let h, _, _): return h.lowercased()
                 default: return nil
                 }
             })

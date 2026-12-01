@@ -42,6 +42,7 @@ struct TradeDeskView: View {
     @State private var watchNoteInput = ""
     @State private var watchError = ""
     @State private var valuationHints: [String: String] = [:]
+    @State private var watchedBalances: [String: String] = [:]
 
     private var evmChainChoices: [(id: Int, name: String)] {
         var rows: [(Int, String)] = TradeChain.allCases.filter { $0.isEvm && $0 != .custom }.compactMap { c in
@@ -448,8 +449,8 @@ struct TradeDeskView: View {
                                 nativeSymbol: appState.config.trade.chainNativeSymbol(chainId: holding.chainId),
                                 valuationText: valuationHints[holding.id],
                                 onQueryValuation: {
-                                    valuationHints[holding.id] = "估值接口待接入（原生/聚合全卖折算）"
-                                    appState.showToast("持仓实时估值 UI 骨架已就位，待接入后台批量询价")
+                                    valuationHints[holding.id] = "查询中…"
+                                    Task { valuationHints[holding.id] = await appState.holdingQuote(chainId: holding.chainId, token: holding.token) }
                                 },
                                 onCopyToken: {
                                     MacSystemActions.copyToPasteboard(holding.token)
@@ -481,6 +482,12 @@ struct TradeDeskView: View {
                                 WatchedHoldingRowCard(
                                     item: item,
                                     chainName: appState.config.trade.chainDisplayName(chainId: item.chainId),
+                                    balanceText: watchedBalances[item.id],
+                                    valuationText: valuationHints[item.id],
+                                    onQueryValuation: {
+                                        valuationHints[item.id] = "查询中…"
+                                        Task { valuationHints[item.id] = await appState.holdingQuote(chainId: item.chainId, token: item.token) }
+                                    },
                                     onCopyToken: {
                                         MacSystemActions.copyToPasteboard(item.token)
                                         appState.showToast("已复制代币 CA")
@@ -495,6 +502,10 @@ struct TradeDeskView: View {
                                         appState.removeWatchedHolding(chainId: item.chainId, token: item.token)
                                     }
                                 )
+                                .task(id: item.id) {
+                                    let chain = TradeChain.from(chainId: item.chainId) ?? .custom
+                                    watchedBalances[item.id] = await appState.walletBalance(chain: chain, chainId: item.chainId, paymentToken: item.token, paymentSymbol: AlertTextParser.abbreviate(item.token))
+                                }
                             }
                         }
                     }
@@ -745,6 +756,9 @@ private struct HoldingRowCard: View {
 private struct WatchedHoldingRowCard: View {
     let item: WatchedTokenItem
     let chainName: String
+    let balanceText: String?
+    let valuationText: String?
+    let onQueryValuation: () -> Void
     let onCopyToken: () -> Void
     let onSellOuter: () -> Void
     let onBuyMore: () -> Void
@@ -790,6 +804,7 @@ private struct WatchedHoldingRowCard: View {
                 }
             }
             .buttonStyle(.plain)
+            Text(balanceText ?? "余额查询中…").font(.system(size: 10.5)).foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
                 Button {
@@ -808,10 +823,10 @@ private struct WatchedHoldingRowCard: View {
 
                 Spacer()
 
-                Text("余额同步待接入")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                Button("查估值", action: onQueryValuation)
+                    .buttonStyle(.bordered).controlSize(.small)
             }
+            if let valuationText { Text(valuationText).font(.system(size: 10.5)).foregroundStyle(.secondary) }
         }
         .padding(11)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))

@@ -481,7 +481,7 @@ struct QuickTradeCardView: View {
                 }
             }
 
-            Text("自动最优：原生与聚合价差 ≤ \(vm.nativeToleranceText) 时优先原生 DEX（省 Gas、0 聚合费）；接入原生/Kyber 逻辑前暂由 OKX 实盘兜底。")
+            Text("当前自动模式仅使用 OKX，尚未进行多源比价。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }
@@ -550,7 +550,7 @@ struct QuickTradeCardView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("ERC-20 授权策略（UI 骨架，后续接入执行逻辑）")
+            .help("ERC-20 授权策略；买入确认且到账核实后才尝试预授权")
 
             Menu {
                 ForEach(SlippagePreset.allCases) { preset in
@@ -955,9 +955,10 @@ private struct ExecutionFeedbackBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
 
-        case .submitted(let txHash, let url), .confirmed(let txHash, let url):
+        case .submitted(let txHash, let url), .confirmed(let txHash, let url), .confirmedWithNotice(let txHash, let url, _):
             let isConfirmed: Bool = {
                 if case .confirmed = status { return true }
+                if case .confirmedWithNotice = status { return true }
                 return false
             }()
             HStack(spacing: 8) {
@@ -969,6 +970,9 @@ private struct ExecutionFeedbackBanner: View {
                         .foregroundStyle(isConfirmed ? .green : .orange)
                     Text(AlertTextParser.abbreviate(txHash, head: 10, tail: 8))
                         .font(.system(size: 11.5, design: .monospaced))
+                    if case .confirmedWithNotice(_, _, let notice) = status {
+                        Text(notice).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 if !isConfirmed, let cid = chainId {

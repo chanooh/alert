@@ -16,6 +16,7 @@ const hex = n => `0x${BigInt(n).toString(16)}`;
 const validChain = n => Number.isSafeInteger(n) && n > 0;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ceilMul = (n, bps) => (n * BigInt(bps) + 9999n) / 10000n;
+const MAX_APPROVAL = (1n << 256n) - 1n;
 const cleanReceipt = r => r ? { transactionHash: r.transactionHash, status: r.status, blockNumber: r.blockNumber, gasUsed: r.gasUsed } : undefined;
 const TERMINAL_STATUSES = ['confirmed', 'reverted', 'abandoned', 'replaced'];
 const serializeFees = fees => fees?.type === 'eip1559'
@@ -146,6 +147,11 @@ export class TradeRuntime {
     const quote=await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps,
       expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
     return {output:formatUnitsExact(BigInt(quote.output),quote.outputDecimals),symbol:quote.outputSymbol,priceImpact:quote.priceImpact,dexes:quote.dexes};
+  }
+  async holdingQuote({chainId,token,credentialsFile,proxy} = {}) {
+    const analysis=await this.outerAnalyze({chainId,token,credentialsFile,proxy});
+    try { return await this.outerQuote({analysisId:analysis.analysisId,side:'sell',amount:'100%',slippageBps:10000}); }
+    finally { this.analyses.delete(analysis.analysisId); }
   }
   async recover() {
     this.blocked.clear();
@@ -458,6 +464,7 @@ export class TradeRuntime {
     const analysis = this.analyses.get(params.analysisId);
     if (!analysis) return Promise.reject(new RuntimeError('ANALYSIS_NOT_FOUND', 'Analysis is missing or expired; analyze again'));
     if (!analysis.plan) return Promise.reject(new RuntimeError('NOT_EXECUTABLE', 'Analysis did not establish an executable trade'));
+    if (!['exact','unlimited'].includes(params.approvalMode ?? 'exact') || typeof (params.preApproveAfterBuy ?? false) !== 'boolean') return Promise.reject(new RuntimeError('INVALID_ARGUMENT','Invalid approval policy'));
     const intentId = params.intentId ?? randomUUID();
     if (typeof intentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(intentId)) return Promise.reject(new RuntimeError('INVALID_ARGUMENT', 'Invalid intentId'));
     if (this.journal.entries.some(e => e.intentId === intentId) || this.activeIntents?.has(intentId)) return Promise.reject(new RuntimeError('DUPLICATE_INTENT', 'Intent already exists; inspect its transactions'));
@@ -472,6 +479,30 @@ export class TradeRuntime {
     const data = erc20.encodeFunctionData(functionName, args);
     const result = await pool.call('eth_call', [{ to, data }, 'latest']);
     return erc20.decodeFunctionResult(functionName, result)[0];
+  }
+  async postBuyApproval(pool,chainId,result,{token,spender,approvalMode,gasMultiplierBps,intent}) {
+    if(result.status!=='confirmed') return {status:'not_started',reason:'Buy was not confirmed during this request'};
+    if(result.assetReceived?.status!=='received') return {status:'not_started',reason:'Buy token receipt was not verified'};
+    if(!spender) return {status:'unsupported',reason:'No verified sell spender is available'};
+    try {
+      const code=await pool.call('eth_getCode',[spender,'latest']);
+      if(!code || /^0x0*$/i.test(code)) throw new RuntimeError('UNSUPPORTED_ROUTE','Sell spender has no contract code');
+      const balance=await this.readUint(pool,token,'balanceOf',[this.address]);
+      if(balance<=0n) return {status:'not_started',reason:'No token balance to approve'};
+      const allowance=await this.readUint(pool,token,'allowance',[this.address,spender]);
+      const wanted=approvalMode==='unlimited'?MAX_APPROVAL:balance;
+      if(allowance>=wanted) return {status:'already_approved'};
+      const approval=n=>({to:token,value:0n,data:erc20.encodeFunctionData('approve',[spender,n])});
+      let reset=false;
+      try { await this.simulate(pool,approval(wanted),true); } catch(e) { if(allowance>0n) reset=true; else throw e; }
+      for(const n of reset?[0n,wanted]:[wanted]) {
+        const tx=approval(n); await this.simulate(pool,tx,true);
+        const sent=await this.send(pool,chainId,tx,gasMultiplierBps,'approval',intent);
+        if(sent.status!=='confirmed') return {status:sent.status,txHash:sent.txHash};
+      }
+      if(await this.readUint(pool,token,'allowance',[this.address,spender])<wanted) return {status:'unverified',reason:'Allowance remained insufficient'};
+      return {status:'confirmed'};
+    } catch(error) { return {status:'failed',reason:error instanceof RuntimeError ? error.message : 'Approval request failed'}; }
   }
   async fees(pool, multiplier) {
     const block = await pool.call('eth_getBlockByNumber', ['latest', false]);
@@ -556,8 +587,8 @@ export class TradeRuntime {
     this.refreshBlocks();
     return { status: 'pending', txHash: hash };
   }
-  async executeQueued(analysis, { amount, slippageBps = 10000, gasMultiplierBps = 13000, intentId, side }) {
-    if (analysis.outer) return this.executeOuter(analysis, { amount, slippageBps, gasMultiplierBps, intentId, side });
+  async executeQueued(analysis, { amount, slippageBps = 10000, gasMultiplierBps = 13000, intentId, side, approvalMode='exact', preApproveAfterBuy=false }) {
+    if (analysis.outer) return this.executeOuter(analysis, { amount, slippageBps, gasMultiplierBps, intentId, side, approvalMode, preApproveAfterBuy });
     const { chainId, plan } = analysis, pool = this.pool(chainId);
     let blocked = this.blocked.get(chainId);
     if (blocked) {
@@ -576,7 +607,7 @@ export class TradeRuntime {
         if (!implCode || implCode === '0x' || keccak256(implCode) !== plan.implementationCodeHash) throw new RuntimeError('ENTRY_CHANGED', 'Proxy implementation code changed; analyze the transaction again');
       }
     }
-    if (side === 'sell') return this.sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, sourceTxHash: analysis.public?.sourceTxHash});
+    if (side === 'sell') return this.sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, approvalMode, sourceTxHash: analysis.public?.sourceTxHash});
     if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 10000 || !Number.isInteger(gasMultiplierBps) || gasMultiplierBps < 1 || gasMultiplierBps > 100000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid slippage or gas multiplier');
     if (typeof amount !== 'string' || !/^\d+(\.\d+)?$/.test(amount)) throw new RuntimeError('INVALID_ARGUMENT', 'Amount must be a positive decimal string');
     let units;
@@ -585,6 +616,11 @@ export class TradeRuntime {
     const approvalTxHashes = [];
     const intent = { intentId, token: plan.token, amount, payment: plan.payment, entry: plan.to, route: 'inner', sourceTxHash: analysis.public?.sourceTxHash };
     const output = (result, stage = 'buy') => ({ ...result, stage, intentId, chainId, token: plan.token, amount, approvalTxHashes });
+    const finishBuy=async result => {
+      const value=output(result);
+      if(preApproveAfterBuy) value.postApproval=await this.postBuyApproval(pool,chainId,result,{token:plan.token,spender:['asciienv','rhfun','fourclassic','flap'].includes(plan.kind)?plan.to:null,approvalMode,gasMultiplierBps,intent});
+      return value;
+    };
     const nativeBalance = BigInt(await pool.call('eth_getBalance', [this.address, 'pending']));
     if (plan.payment.kind === 'native' && nativeBalance < units) throw new RuntimeError('INSUFFICIENT_BALANCE', 'Insufficient native payment balance');
     if (plan.payment.kind === 'erc20') {
@@ -592,9 +628,10 @@ export class TradeRuntime {
       const allowance = await this.readUint(pool, plan.payment.token, 'allowance', [this.address, plan.spender]);
       if (allowance < units) {
         const approval = n => ({ to: plan.payment.token, value: 0n, data: erc20.encodeFunctionData('approve', [plan.spender, n]) });
+        const approvalAmount=approvalMode==='unlimited'?MAX_APPROVAL:units;
         let requiresReset = false;
-        try { await this.simulate(pool, approval(units), true); } catch (e) { if (allowance > 0n) requiresReset = true; else throw e; }
-        for (const n of requiresReset ? [0n, units] : [units]) {
+        try { await this.simulate(pool, approval(approvalAmount), true); } catch (e) { if (allowance > 0n) requiresReset = true; else throw e; }
+        for (const n of requiresReset ? [0n, approvalAmount] : [approvalAmount]) {
           const tx = approval(n); await this.simulate(pool, tx, true);
           const sent = await this.send(pool, chainId, tx, gasMultiplierBps, 'approval', intent); approvalTxHashes.push(sent.txHash);
           if (sent.status !== 'confirmed') return output(sent, 'approval');
@@ -605,12 +642,12 @@ export class TradeRuntime {
     if (plan.kind === 'fourclassic') {
       const buy = await fourBuy(pool,plan,units,slippageBps);
       await this.simulate(pool,buy);
-      return output(await this.send(pool,chainId,buy,gasMultiplierBps,'buy',intent));
+      return finishBuy(await this.send(pool,chainId,buy,gasMultiplierBps,'buy',intent));
     }
     if (plan.kind === 'flap') {
       const buy = await flapSwap(pool,plan,this.address,'buy',units,slippageBps);
       await this.simulate(pool,buy);
-      return output(await this.send(pool,chainId,buy,gasMultiplierBps,'buy',intent));
+      return finishBuy(await this.send(pool,chainId,buy,gasMultiplierBps,'buy',intent));
     }
     if (plan.kind === 'catalog-inferred' && slippageBps !== 10000 && plan.roles.minimum.length === 0) throw new RuntimeError('QUOTE_UNAVAILABLE','Inferred ABI has no identified minimum-output parameter');
     const baseBuy = buildBuy({ ...plan, recipient: this.address }, units, 0n);
@@ -618,9 +655,9 @@ export class TradeRuntime {
     if (slippageBps !== 10000 && minOut === 0n) throw new RuntimeError('QUOTE_UNAVAILABLE', 'Calculated minimum output rounds to zero');
     const buy = minOut === 0n ? baseBuy : buildBuy({ ...plan, recipient: this.address }, units, minOut);
     await this.simulate(pool, buy);
-    return output(await this.send(pool, chainId, buy, gasMultiplierBps, 'buy', intent));
+    return finishBuy(await this.send(pool, chainId, buy, gasMultiplierBps, 'buy', intent));
   }
-  async sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, sourceTxHash}) {
+  async sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, approvalMode='exact', sourceTxHash}) {
     if (!['asciienv','rhfun','fourclassic','flap'].includes(plan.kind)) throw new RuntimeError('UNSUPPORTED_ROUTE','No verified inner sell route for this launchpad');
     if (!Number.isInteger(slippageBps) || slippageBps<0 || slippageBps>10000 || !Number.isInteger(gasMultiplierBps) || gasMultiplierBps<1 || gasMultiplierBps>100000) throw new RuntimeError('INVALID_ARGUMENT','Invalid slippage or gas multiplier');
     if (!/^(25|50|75|100)%$/.test(amount)) throw new RuntimeError('INVALID_AMOUNT','Invalid sell percentage');
@@ -631,9 +668,10 @@ export class TradeRuntime {
     const allowance=await this.readUint(pool,plan.token,'allowance',[this.address,plan.to]);
     if (allowance<units) {
       const approval = n=>({to:plan.token,value:0n,data:erc20.encodeFunctionData('approve',[plan.to,n])});
+      const approvalAmount=approvalMode==='unlimited'?MAX_APPROVAL:units;
       let reset=false;
-      try { await this.simulate(pool,approval(units),true); } catch(e) { if(allowance>0n) reset=true; else throw e; }
-      for(const n of reset?[0n,units]:[units]) {
+      try { await this.simulate(pool,approval(approvalAmount),true); } catch(e) { if(allowance>0n) reset=true; else throw e; }
+      for(const n of reset?[0n,approvalAmount]:[approvalAmount]) {
         const tx=approval(n); await this.simulate(pool,tx,true);
         const sent=await this.send(pool,chainId,tx,gasMultiplierBps,'approval',intent); approvalTxHashes.push(sent.txHash);
         if(sent.status!=='confirmed') return {...sent,stage:'approval',chainId,approvalTxHashes};
@@ -643,7 +681,7 @@ export class TradeRuntime {
     const trade=plan.kind==='fourclassic' ? await fourSell(pool,plan,units,slippageBps) : plan.kind==='flap' ? await flapSwap(pool,plan,this.address,'sell',units,slippageBps) : buildSell(plan,units,0n); await this.simulate(pool,trade);
     return {...await this.send(pool,chainId,trade,gasMultiplierBps,'sell',intent),stage:'sell',chainId,intentId,amount,approvalTxHashes};
   }
-  async executeOuter({chainId, plan, dex}, {amount, slippageBps, gasMultiplierBps, intentId, side}) {
+  async executeOuter({chainId, plan, dex}, {amount, slippageBps, gasMultiplierBps, intentId, side, approvalMode='exact', preApproveAfterBuy=false}) {
     const pool=this.pool(chainId);
     if (!['buy','sell'].includes(side) || !Number.isInteger(slippageBps) || slippageBps<0 || slippageBps>10000 ||
         !Number.isInteger(gasMultiplierBps) || gasMultiplierBps<1 || gasMultiplierBps>100000) throw new RuntimeError('INVALID_ARGUMENT','Invalid trade parameters');
@@ -669,9 +707,10 @@ export class TradeRuntime {
       const allowance=await this.readUint(pool,from,'allowance',[this.address,spender]);
       if (allowance<units) {
         const approval=n=>({to:from,value:0n,data:erc20.encodeFunctionData('approve',[spender,n])});
+        const approvalAmount=approvalMode==='unlimited'?MAX_APPROVAL:units;
         let reset=false;
-        try { await this.simulate(pool,approval(units),true); } catch (e) { if(allowance>0n) reset=true; else throw e; }
-        for(const n of reset?[0n,units]:[units]) {
+        try { await this.simulate(pool,approval(approvalAmount),true); } catch (e) { if(allowance>0n) reset=true; else throw e; }
+        for(const n of reset?[0n,approvalAmount]:[approvalAmount]) {
           const tx=approval(n); await this.simulate(pool,tx,true);
           const sent=await this.send(pool,chainId,tx,gasMultiplierBps,'approval',intent); approvalTxHashes.push(sent.txHash);
           if(sent.status!=='confirmed') return {...sent,stage:'approval',chainId,approvalTxHashes};
@@ -685,6 +724,14 @@ export class TradeRuntime {
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('DEX_RESPONSE_INVALID','Swap router has no contract code');
     await this.simulate(pool,trade);
     const result=await this.send(pool,chainId,trade,gasMultiplierBps,side,intent);
-    return {...result,stage:side,chainId,intentId,token:plan.token,amount,approvalTxHashes};
+    const output={...result,stage:side,chainId,intentId,token:plan.token,amount,approvalTxHashes};
+    if(side==='buy' && preApproveAfterBuy) {
+      if(result.status!=='confirmed' || result.assetReceived?.status!=='received') output.postApproval={status:'not_started',reason:'Buy receipt is not confirmed and verified'};
+      else try {
+        const spender=await dex.approval({chainId,token:plan.token,amount:1n,expectedSpender:plan.spender});
+        output.postApproval=await this.postBuyApproval(pool,chainId,result,{token:plan.token,spender,approvalMode,gasMultiplierBps,intent});
+      } catch(error) { output.postApproval={status:'failed',reason:error instanceof RuntimeError?error.message:'Unable to verify sell spender'}; }
+    }
+    return output;
   }
 }

@@ -10,7 +10,7 @@ for await (const line of input) {
     let request;
     try {
       request = JSON.parse(line);
-      if (!request || !Object.hasOwn(request, 'id') || !['init', 'analyze', 'outerAnalyze', 'outerQuote', 'balance', 'execute', 'status', 'intents', 'portfolio', 'speedUp', 'cancelTx', 'inspectUnresolved', 'releaseUnresolved'].includes(request.method)) {
+      if (!request || !Object.hasOwn(request, 'id') || !['init', 'analyze', 'outerAnalyze', 'outerQuote', 'holdingQuote', 'balance', 'execute', 'status', 'intents', 'portfolio', 'speedUp', 'cancelTx', 'inspectUnresolved', 'releaseUnresolved'].includes(request.method)) {
         throw Object.assign(new Error('A request id and supported method are required'), { code: 'INVALID_REQUEST' });
       }
       const result = await runtime[request.method](request.params ?? {});

@@ -54,6 +54,18 @@ public actor LiveTradeEngine: TradeEngine {
         try? await ensureInitialized(settings)
     }
 
+    public func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String {
+        do {
+            try await ensureInitialized(settings)
+            let data = try await worker.call(method: "holdingQuote", params: ["chainId": chainId, "token": token,
+                "credentialsFile": settings.outerCredentialsFile ?? "", "proxy": settings.outerProxyURL ?? ""], timeout: .seconds(30))
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let output = result["output"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
+            let symbol = settings.chainNativeSymbol(chainId: chainId)
+            return "约 \(output) \(symbol) · OKX 参考报价，成交可能不同"
+        } catch { return "估值不可用（余额、网络或报价失败）" }
+    }
+
     public func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String {
         do {
             try await ensureInitialized(settings)
@@ -218,7 +230,8 @@ public actor LiveTradeEngine: TradeEngine {
             case .turbo: multiplier = 18_000
             }
             let data = try await worker.call(method: "execute", params: ["analysisId": analysis.id,
-                "amount": request.amountOrPercent, "side": request.side == .buy ? "buy" : "sell", "slippageBps": slippage, "gasMultiplierBps": multiplier], timeout: .seconds(1500))
+                "amount": request.amountOrPercent, "side": request.side == .buy ? "buy" : "sell", "slippageBps": slippage, "gasMultiplierBps": multiplier,
+                "approvalMode": settings.resolvedApprovalMode.rawValue, "preApproveAfterBuy": settings.resolvedPreApproveAfterBuy], timeout: .seconds(1500))
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let status = result["status"] as? String, let hash = result["txHash"] as? String else {
                 throw TradeProcess.WorkerError.invalidResponse
@@ -232,6 +245,16 @@ public actor LiveTradeEngine: TradeEngine {
                 let asset = result["assetReceived"] as? [String: Any]
                 guard request.side == .sell || asset?["status"] as? String == "received" else {
                     return .failed(reason: "交易已确认，但目标代币\(asset?["status"] as? String == "zero" ? "到账为零" : "到账未核实")：\(hash)")
+                }
+                if let post = result["postApproval"] as? [String: Any], let postStatus = post["status"] as? String {
+                    let message: String
+                    switch postStatus {
+                    case "confirmed": message = "买后预授权已确认"
+                    case "already_approved": message = "已有足够的卖出授权"
+                    case "pending", "broadcast_unknown": message = "预授权状态待确认：\(post["txHash"] as? String ?? "")"
+                    default: message = "预授权未完成：\(post["reason"] as? String ?? postStatus)"
+                    }
+                    return .confirmedWithNotice(txHash: hash, explorerUrl: link, notice: message)
                 }
                 return .confirmed(txHash: hash, explorerUrl: link)
             case "pending": return .submitted(txHash: hash, explorerUrl: link)
