@@ -14,6 +14,7 @@ import { HELPER, MANAGERS, helper, managers, fourPlan, fourBuy, fourSell } from 
 import { PORTALS, flap, flapPlan, flapSwap } from './flap.mjs';
 import { decodeCatalog } from './signature-catalog.mjs';
 import { parseUnitsExact, formatUnitsExact, minimumAfterSlippage } from './units.mjs';
+import { NativeV2Client, routerABI } from './native-v2.mjs';
 const store = new URL('./WalletVault/store.mjs', import.meta.url);
 const { initialize, writeVault } = await import(existsSync(store) ? store.href : '/Users/czl/projects/tttbot/WalletVault/store.mjs');
 
@@ -334,6 +335,78 @@ test('outer quote binds chain, assets, wallet, amount, slippage and exact approv
   await assert.rejects(api.swap({chainId:777,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:10000,expectedOutputDecimals:6}),{code:'DEX_RESPONSE_INVALID'});
   assert.equal((await api.swap({chainId:777,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:10000,expectedOutputDecimals:18})).outputDecimals,18);
   await assert.rejects(api.approval({chainId:777,token,amount:10n,expectedSpender:source}));
+});
+
+test('native V2 checks router factory and chooses best direct or bridged path', async () => {
+  const router='0x10ed43c718714eb63d5aa57b78b54704e256024e',factory='0xca143ce32fe78f1f7019d7d551a6402fc5350c73',wrapped=payToken;
+  const pool={async call(method,params) {
+    if(method==='eth_getCode') return '0x6001';
+    const tx=params[0], parsed=routerABI.parseTransaction({data:tx.data});
+    assert.equal(tx.to,router);
+    if(parsed.name==='factory') return routerABI.encodeFunctionResult('factory',[factory]);
+    if(parsed.name==='WETH') return routerABI.encodeFunctionResult('WETH',[wrapped]);
+    if(parsed.name==='getAmountsOut') {
+      const path=parsed.args.path;
+      return routerABI.encodeFunctionResult('getAmountsOut',[path.length===3?[10n,15n,30n]:[10n,20n]]);
+    }
+    throw Error('unexpected');
+  }};
+  const client=new NativeV2Client({pool});
+  assert.equal((await client.chain(56)).dexTokenApproveAddress,router);
+  const quote=await client.swap({chainId:56,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:1000,expectedOutputDecimals:18});
+  assert.equal(quote.output,'30'); assert.equal(quote.value,10n);
+  const decoded=routerABI.decodeFunctionData('swapExactETHForTokensSupportingFeeOnTransferTokens',quote.data);
+  assert.equal(decoded.amountOutMin,27n); assert.equal(decoded.to.toLowerCase(),account); assert.equal(decoded.path.length,3);
+  assert.equal(await client.approval({chainId:56,expectedSpender:router}),router);
+  await assert.rejects(client.approval({chainId:56,expectedSpender:entry}),{code:'DEX_RESPONSE_INVALID'});
+  await assert.rejects(client.chain(777),{code:'DEX_UNSUPPORTED_CHAIN'});
+});
+
+test('native V2 execution uses the selected router and exact token approval', async () => {
+  const router='0x10ed43c718714eb63d5aa57b78b54704e256024e',factory='0xca143ce32fe78f1f7019d7d551a6402fc5350c73';
+  const pool=fixture(), call=pool.call.bind(pool);
+  pool.call=async(method,params=[])=>{
+    if(method==='eth_call' && params[0].to?.toLowerCase()===router) {
+      let parsed;try {parsed=routerABI.parseTransaction({data:params[0].data})}catch{}
+      if(parsed?.name==='factory') return routerABI.encodeFunctionResult('factory',[factory]);
+      if(parsed?.name==='WETH') return routerABI.encodeFunctionResult('WETH',[payToken]);
+      if(parsed?.name==='getAmountsOut') return routerABI.encodeFunctionResult('getAmountsOut',[parsed.args.path.map((_,i)=>i?2000n:parsed.args.amountIn)]);
+    }
+    return call(method,params);
+  };
+  const ctx=await setup(pool);
+  try {
+    await ctx.runtime.init({chains:[{chainId:56,rpcUrls:['https://mock.invalid']}],stateDirectory:ctx.directory,receiptTimeoutMs:0,approvalTimeoutMs:0});
+    const a=await ctx.runtime.outerAnalyze({chainId:56,token,provider:'nativeDex'});
+    assert.equal(a.protocol,'链上原生 V2');
+    const buy=await ctx.runtime.execute({analysisId:a.analysisId,side:'buy',amount:'0.01'});
+    assert.equal(buy.status,'confirmed'); assert.equal(pool.sends[0].to.toLowerCase(),router);
+    assert.equal(pool.sends[0].value,10n**16n);
+    const sell=await ctx.runtime.execute({analysisId:a.analysisId,side:'sell',amount:'25%'});
+    assert.equal(sell.status,'confirmed'); assert.equal(erc20.decodeFunctionData('approve',pool.sends[1].data)[0].toLowerCase(),router);
+    assert.equal(pool.sends[2].to.toLowerCase(),router);
+  } finally {ctx.cleanup();}
+});
+
+test('native V2 missing sell pool does not send an approval', async () => {
+  const router='0x10ed43c718714eb63d5aa57b78b54704e256024e',factory='0xca143ce32fe78f1f7019d7d551a6402fc5350c73';
+  const pool=fixture(), call=pool.call.bind(pool);
+  pool.call=async(method,params=[])=>{
+    if(method==='eth_call' && params[0].to?.toLowerCase()===router) {
+      const parsed=routerABI.parseTransaction({data:params[0].data});
+      if(parsed?.name==='factory') return routerABI.encodeFunctionResult('factory',[factory]);
+      if(parsed?.name==='WETH') return routerABI.encodeFunctionResult('WETH',[payToken]);
+      if(parsed?.name==='getAmountsOut') throw Error('no pool');
+    }
+    return call(method,params);
+  };
+  const ctx=await setup(pool);
+  try {
+    await ctx.runtime.init({chains:[{chainId:56,rpcUrls:['https://mock.invalid']}],stateDirectory:ctx.directory,receiptTimeoutMs:0,approvalTimeoutMs:0});
+    const a=await ctx.runtime.outerAnalyze({chainId:56,token,provider:'nativeDex'});
+    await assert.rejects(ctx.runtime.execute({analysisId:a.analysisId,side:'sell',amount:'25%'}),{code:'DEX_UNAVAILABLE'});
+    assert.equal(pool.sends.length,0);
+  } finally {ctx.cleanup();}
 });
 
 test('outer rejects zero minimum for protected slippage without changing 100% mode', async () => {

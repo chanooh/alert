@@ -481,7 +481,7 @@ struct QuickTradeCardView: View {
                 }
             }
 
-            Text("当前自动模式仅使用 OKX，尚未进行多源比价。")
+            Text("原生模式目前支持 V2；自动模式仅使用 OKX，尚未进行多源比价。税币实际到手量可能低于报价。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }

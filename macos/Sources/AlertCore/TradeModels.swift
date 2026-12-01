@@ -171,7 +171,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
     public var label: String {
         switch self {
         case .autoBest: return "自动（目前仅 OKX）"
-        case .nativeDex: return "仅原生 DEX"
+        case .nativeDex: return "仅原生 DEX（V2）"
         case .kyberSwap: return "KyberSwap"
         case .okx: return "OKX 聚合"
         }
@@ -190,7 +190,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
         switch self {
         case .autoBest: return "暂仅 OKX"
         case .nativeDex: return "0 聚合费"
-        case .kyberSwap: return "免 Key"
+        case .kyberSwap: return "待接入"
         case .okx: return "兜底聚合"
         }
     }
@@ -198,8 +198,8 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
     /// Whether the backend execution path is wired in the current runtime.
     public var isBackendWired: Bool {
         switch self {
-        case .okx, .autoBest: return true
-        case .nativeDex, .kyberSwap: return false
+        case .okx, .autoBest, .nativeDex: return true
+        case .kyberSwap: return false
         }
     }
 }
@@ -272,15 +272,15 @@ public struct NativeDexCatalogEntry: Identifiable, Equatable, Sendable {
     }
 
     public static let defaults: [NativeDexCatalogEntry] = [
-        NativeDexCatalogEntry(chainId: 56, chainName: "BSC", venues: "PancakeSwap V2 / V3", bridgeTokens: "USDT · USDC · USD1"),
-        NativeDexCatalogEntry(chainId: 8453, chainName: "Base", venues: "Uniswap V2 / V3 · Aerodrome", bridgeTokens: "USDC · VIRTUAL"),
-        NativeDexCatalogEntry(chainId: 1, chainName: "Ethereum", venues: "Uniswap V2 / V3", bridgeTokens: "USDC · USDT"),
-        NativeDexCatalogEntry(chainId: 42161, chainName: "Arbitrum", venues: "Uniswap V2 / V3", bridgeTokens: "USDC · USDT")
+        NativeDexCatalogEntry(chainId: 56, chainName: "BSC", venues: "PancakeSwap V2", bridgeTokens: "WBNB · USDT"),
+        NativeDexCatalogEntry(chainId: 8453, chainName: "Base", venues: "Uniswap V2", bridgeTokens: "WETH · USDC"),
+        NativeDexCatalogEntry(chainId: 1, chainName: "Ethereum", venues: "Uniswap V2", bridgeTokens: "WETH · USDC"),
+        NativeDexCatalogEntry(chainId: 42161, chainName: "Arbitrum", venues: "Uniswap V2", bridgeTokens: "WETH · USDC")
     ]
 
     public static func venueSummary(for chainId: Int?) -> String {
         guard let chainId, let hit = defaults.first(where: { $0.chainId == chainId }) else {
-            return "原生 V2 / V3 Router"
+            return "此链暂无原生 V2 配置"
         }
         return hit.venues
     }

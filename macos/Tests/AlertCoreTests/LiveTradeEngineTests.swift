@@ -3,6 +3,37 @@ import XCTest
 @testable import AlertCore
 
 final class LiveTradeEngineTests: XCTestCase {
+    func testSelectedOuterProviderIsSentToRuntime() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let capture = dir.appendingPathComponent("analyze.json"), script = dir.appendingPathComponent("worker.sh")
+        let token = "0x" + String(repeating: "c", count: 40)
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"outerAnalyze"'*) printf '%s' "$line" > 'CAPTURE'; printf '{"id":"%s","ok":true,"result":{"analysisId":"fixture","token":"TOKEN","canExecute":true,"payment":{"kind":"native"}}}\n' "$id" ;;
+            *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "CAPTURE", with: capture.path).replacingOccurrences(of: "TOKEN", with: token)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let registry = dir.appendingPathComponent("registry.json")
+        try "{\"chains\":[]}".write(to: registry, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: registry)
+        var settings = TradeSettings(walletVaultDirectory: dir.path)
+        settings.setProfile(ChainTradeProfile(rpcUrl: "https://example.invalid", quickAmounts: ["1"]), for: .bsc)
+        settings.defaultOuterProvider = .nativeDex
+        let trade = AlertTradeContext(chainId: 56, txHash: "", wallet: "", token: token, target: "", kind: "manual")
+        let alert = AlertHistoryItem(id: "native", level: .info, title: "test", message: "", createdAt: 1, trade: trade)
+        let result = await engine.analyze(alert: alert, chainOverride: .bsc, route: .outerDex, amountText: "1", settings: settings)
+        XCTAssertTrue(result.canExecute)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: capture)) as? [String: Any])
+        let params = try XCTUnwrap(payload["params"] as? [String: Any])
+        XCTAssertEqual(params["provider"] as? String, "nativeDex")
+    }
+
     func testApprovalSettingsAndPostApprovalStatusReachApp() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

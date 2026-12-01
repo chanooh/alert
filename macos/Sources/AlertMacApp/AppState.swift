@@ -302,12 +302,14 @@ final class AppState: ObservableObject {
         route: TradeRouteMode,
         amountText: String,
         paymentToken: String = "",
+        outerProvider: OuterDexProvider? = nil,
         slippage: SlippagePreset,
         gas: GasPreset,
         refresh: Bool = false
     ) async -> TradeAnalysisSnapshot {
         let configuredSettings = config.trade
         var settings = configuredSettings
+        if let outerProvider { settings.defaultOuterProvider = outerProvider }
         settings.defaultSlippage = slippage
         settings.defaultGas = gas
         let input = TradeAnalysisInput(alert: alert, chain: chain, route: route, amount: amountText, paymentToken: paymentToken, settings: settings)

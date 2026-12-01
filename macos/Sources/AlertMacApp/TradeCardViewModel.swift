@@ -256,16 +256,17 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var outerQuoteCandidates: [OuterQuoteCandidate] {
-        let nativeVenue = NativeDexCatalogEntry.venueSummary(for: activeChainId)
+        let nativeVenue = "原生 V2 · ETH / BSC / Base / Arbitrum"
+        let nativeReady = outerProvider == .nativeDex && snapshot?.canExecute == true && routeMode == .outerDex
         var rows: [OuterQuoteCandidate] = [
             OuterQuoteCandidate(
                 id: "native",
                 provider: .nativeDex,
                 venueLabel: nativeVenue,
-                outputDisplay: "待接入链上 Multicall 询价",
-                feeTag: "0 聚合费 · 优先",
-                statusText: "骨架",
-                isAvailable: false
+                outputDisplay: outerProvider == .nativeDex ? quoteDisplay : "切换原生 V2 查看报价",
+                feeTag: "链上直连",
+                statusText: nativeReady ? "V2 可用" : "V2",
+                isAvailable: nativeReady
             )
         ]
         if currentTradeSettings.resolvedKyberSwapEnabled || outerProvider == .kyberSwap {
@@ -274,20 +275,20 @@ final class TradeCardViewModel: ObservableObject {
                     id: "kyber",
                     provider: .kyberSwap,
                     venueLabel: "KyberSwap 聚合",
-                    outputDisplay: "待接入免 Key 报价",
-                    feeTag: "免 Key",
+                    outputDisplay: "待接入报价",
+                    feeTag: "待接入",
                     statusText: "骨架",
                     isAvailable: false
                 )
             )
         }
-        let okxReady = snapshot?.canExecute == true && routeMode == .outerDex
+        let okxReady = outerProvider != .nativeDex && outerProvider != .kyberSwap && snapshot?.canExecute == true && routeMode == .outerDex
         rows.append(
             OuterQuoteCandidate(
                 id: "okx",
                 provider: .okx,
                 venueLabel: "OKX 聚合",
-                outputDisplay: quoteDisplay == "—" ? (okxReady ? "等待报价" : "填写 CA 后询价") : quoteDisplay,
+                outputDisplay: okxReady ? (quoteDisplay == "—" ? "等待报价" : quoteDisplay) : "切换 OKX 查看报价",
                 feeTag: "已接入",
                 statusText: okxReady ? "实盘可用" : "待解析",
                 isAvailable: okxReady,
@@ -299,9 +300,7 @@ final class TradeCardViewModel: ObservableObject {
 
     func selectOuterProvider(_ provider: OuterDexProvider) {
         outerProvider = provider
-        if provider.isBackendWired {
-            scheduleQuote()
-        }
+        triggerAnalyze(refresh: true)
     }
 
     var canExecute: Bool {
@@ -331,6 +330,7 @@ final class TradeCardViewModel: ObservableObject {
         var settings = currentTradeSettings
         settings.defaultSlippage = slippage
         settings.defaultGas = gasPreset
+        settings.defaultOuterProvider = outerProvider
         return settings
     }
 
@@ -663,6 +663,7 @@ final class TradeCardViewModel: ObservableObject {
         let amt = trimmedAmount
         let currentSlippage = slippage
         let currentGas = gasPreset
+        let currentProvider = outerProvider
         let requestedPaymentToken = route == .outerDex ? outerPaymentToken.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let settings = executionSettings
 
@@ -673,6 +674,7 @@ final class TradeCardViewModel: ObservableObject {
                 route: route,
                 amountText: amt,
                 paymentToken: requestedPaymentToken,
+                outerProvider: route == .outerDex ? currentProvider : nil,
                 slippage: currentSlippage,
                 gas: currentGas,
                 refresh: refresh
@@ -701,6 +703,7 @@ final class TradeCardViewModel: ObservableObject {
         let amount = trimmedAmount
         let currentSlippage = slippage
         let currentGas = gasPreset
+        let currentProvider = outerProvider
         let requestedPaymentToken = route == .outerDex ? outerPaymentToken.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let settings = executionSettings
         let chainID = chain == .custom ? alert.trade?.chainId : chain.chainId
@@ -716,7 +719,7 @@ final class TradeCardViewModel: ObservableObject {
         Task {
             let result = await appState.analyzeTrade(
                 for: alert, chain: chain, route: route, amountText: amount,
-                paymentToken: requestedPaymentToken, slippage: currentSlippage, gas: currentGas
+                paymentToken: requestedPaymentToken, outerProvider: route == .outerDex ? currentProvider : nil, slippage: currentSlippage, gas: currentGas
             )
             if gen == self.analysisGeneration, alert.id == self.boundAlert?.id, chain == self.selectedChain,
                route == self.routeMode, amount == self.trimmedAmount, currentSlippage == self.slippage,

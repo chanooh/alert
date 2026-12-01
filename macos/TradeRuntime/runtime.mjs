@@ -10,6 +10,7 @@ import { Journal } from './journal.mjs';
 import { OuterDexClient, NATIVE } from './outer.mjs';
 import { fourBuy, fourSell } from './fourclassic.mjs';
 import { flapSwap } from './flap.mjs';
+import { NativeV2Client } from './native-v2.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const hex = n => `0x${BigInt(n).toString(16)}`;
@@ -93,15 +94,16 @@ export class TradeRuntime {
     this.analyses.set(analysisId, { ...result, chainId: params.chainId });
     return { analysisId, account: this.address, ...result.public };
   }
-  async outerAnalyze({chainId, token, paymentToken, credentialsFile, proxy} = {}) {
+  async outerAnalyze({chainId, token, paymentToken, credentialsFile, proxy, provider='autoBest'} = {}) {
     const pool = this.pool(chainId);
     let asset, payment;
     try { asset = getAddress(token).toLowerCase(); payment = paymentToken ? getAddress(paymentToken).toLowerCase() : NATIVE; }
     catch { throw new RuntimeError('INVALID_ARGUMENT', 'Invalid token address'); }
     if (asset === payment || asset === NATIVE) throw new RuntimeError('INVALID_ARGUMENT', 'Output token and payment token must differ');
+    if(!['autoBest','okx','nativeDex'].includes(provider)) throw new RuntimeError('UNSUPPORTED_ROUTE','Selected DEX provider is unavailable');
     const config = JSON.stringify([credentialsFile || '',proxy || '']);
-    if (!this.outer || this.outerConfig !== config) { this.outer = this.createOuter({...(credentialsFile ? {envPath:credentialsFile} : {}), ...(proxy ? {proxy} : {})}); this.outerConfig = config; }
-    const outer = this.outer;
+    if (provider!=='nativeDex' && (!this.outer || this.outerConfig !== config)) { this.outer = this.createOuter({...(credentialsFile ? {envPath:credentialsFile} : {}), ...(proxy ? {proxy} : {})}); this.outerConfig = config; }
+    const outer = provider==='nativeDex' ? new NativeV2Client({pool}) : this.outer;
     const [chain, code, decimals] = await Promise.all([outer.chain(chainId), pool.call('eth_getCode', [asset, 'latest']), this.readUint(pool, asset, 'decimals', [])]);
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('INVALID_ARGUMENT', 'Target token has no contract code');
     let paymentDecimals = this.nativeDecimals.get(chainId), paymentSymbol;
@@ -111,9 +113,9 @@ export class TradeRuntime {
     }
     const id = randomUUID();
     this.analyses.set(id, {chainId, outer:true, dex:outer, plan:{token:asset, tokenDecimals:Number(decimals), paymentToken:payment,
-      paymentDecimals, spender:chain.dexTokenApproveAddress}});
+      paymentDecimals, spender:chain.dexTokenApproveAddress, provider:provider==='nativeDex'?'nativeDex':'okx'}});
     return {analysisId:id, account:this.address, token:asset, payment:{kind:payment === NATIVE ? 'native' : 'erc20',token:payment === NATIVE ? '' : payment,...(paymentSymbol?{symbol:paymentSymbol}:{})},
-      protocol:'OKX 聚合', method:'外盘兑换', canExecute:true};
+      protocol:provider==='nativeDex'?'链上原生 V2':'OKX 聚合', method:'外盘兑换', canExecute:true};
   }
   async balance({ chainId, token } = {}) {
     const pool = this.pool(chainId);
@@ -148,8 +150,8 @@ export class TradeRuntime {
       expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
     return {output:formatUnitsExact(BigInt(quote.output),quote.outputDecimals),symbol:quote.outputSymbol,priceImpact:quote.priceImpact,dexes:quote.dexes};
   }
-  async holdingQuote({chainId,token,credentialsFile,proxy} = {}) {
-    const analysis=await this.outerAnalyze({chainId,token,credentialsFile,proxy});
+  async holdingQuote({chainId,token,credentialsFile,proxy,provider='autoBest'} = {}) {
+    const analysis=await this.outerAnalyze({chainId,token,credentialsFile,proxy,provider});
     try { return await this.outerQuote({analysisId:analysis.analysisId,side:'sell',amount:'100%',slippageBps:10000}); }
     finally { this.analyses.delete(analysis.analysisId); }
   }
@@ -700,9 +702,12 @@ export class TradeRuntime {
     if (from===NATIVE) {
       if (BigInt(await pool.call('eth_getBalance',[this.address,'pending']))<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient native balance');
     } else if (await this.readUint(pool,from,'balanceOf',[this.address])<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient token balance');
-    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:'OKX',route:'outer'};
+    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:plan.provider==='nativeDex'?'Native V2':'OKX',route:'outer'};
     const approvalTxHashes=[];
     if (from!==NATIVE) {
+      // Verify a route exists before sending any new token approval; quote again after approval.
+      await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps,
+        expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
       const spender=await dex.approval({chainId,token:from,amount:units,expectedSpender:plan.spender});
       const allowance=await this.readUint(pool,from,'allowance',[this.address,spender]);
       if (allowance<units) {

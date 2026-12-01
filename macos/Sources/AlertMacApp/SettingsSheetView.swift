@@ -411,18 +411,18 @@ struct SettingsSheetView: View {
                         .frame(width: 210)
                     }
 
-                    Toggle("启用 KyberSwap（免 Key 免费聚合器）参与并发比价（骨架）", isOn: Binding(
+                    Toggle("启用 KyberSwap 参与并发比价（待接入）", isOn: Binding(
                         get: { tradeDraft.resolvedKyberSwapEnabled },
                         set: { tradeDraft.kyberSwapEnabled = $0 }
                     ))
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
-                            Text("原生链上 DEX 直连清单（0 聚合费 · 逻辑待接入）")
+                            Text("原生链上 DEX 直连清单")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("支持 V2 税币 + V3 多费率 + 2-hop 中转")
+                            Text("V2 支持费币交易方法和最多一跳中转")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }
