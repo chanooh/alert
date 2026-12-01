@@ -73,6 +73,9 @@ struct QuickTradeCardView: View {
     }
 
     private let sellPercents = ["25%", "50%", "75%", "100%"]
+    private var detectedInputs: TradeInputCandidates {
+        AlertTextParser.tradeInputCandidates(from: "\(item.title)\n\(item.message)")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -235,13 +238,33 @@ struct QuickTradeCardView: View {
                 .font(.system(size: 11.5))
                 .onChange(of: useManualInput) { _, _ in triggerAnalyze() }
             if useManualInput || item.trade == nil {
-                TextField("代币合约地址（手动输入）", text: $manualToken)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: manualToken) { _, _ in triggerAnalyze() }
-                if routeMode == .innerCurve {
-                    TextField("来源交易哈希（手动输入）", text: $manualTxHash)
+                HStack {
+                    TextField(routeMode == .innerCurve ? "代币合约地址（可留空）" : "代币合约地址", text: $manualToken)
                         .textFieldStyle(.roundedBorder)
-                        .onChange(of: manualTxHash) { _, _ in triggerAnalyze() }
+                        .onChange(of: manualToken) { _, _ in triggerAnalyze() }
+                    if detectedInputs.tokenAddresses.count > 1 || (manualToken.isEmpty && !detectedInputs.tokenAddresses.isEmpty) {
+                        Menu("选择地址") {
+                            ForEach(detectedInputs.tokenAddresses, id: \.self) { address in
+                                Button(AlertTextParser.abbreviate(address, head: 10, tail: 8)) { manualToken = address }
+                            }
+                        }
+                        .help("从通知中选择地址")
+                    }
+                }
+                if routeMode == .innerCurve {
+                    HStack {
+                        TextField("来源交易哈希", text: $manualTxHash)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: manualTxHash) { _, _ in triggerAnalyze() }
+                        if detectedInputs.transactionHashes.count > 1 {
+                            Menu("选择交易") {
+                                ForEach(detectedInputs.transactionHashes, id: \.self) { hash in
+                                    Button(AlertTextParser.abbreviate(hash, head: 10, tail: 8)) { manualTxHash = hash }
+                                }
+                            }
+                            .help("从通知中选择交易")
+                        }
+                    }
                 }
             }
 
@@ -614,8 +637,9 @@ struct QuickTradeCardView: View {
         quoteDisplay = "—"
         paymentContext = nil
         outerPaymentToken = ""
-        manualToken = ""
-        manualTxHash = ""
+        let detected = detectedInputs
+        manualToken = detected.preferredToken ?? ""
+        manualTxHash = detected.preferredTransaction ?? ""
         useManualInput = false
         routeMode = .innerCurve
         side = .buy
@@ -670,11 +694,7 @@ struct QuickTradeCardView: View {
     private var effectiveItem: AlertHistoryItem? {
         if !useManualInput, let trade = item.trade, !item.localTest, trade.version == 1 { return item }
         guard (useManualInput || item.trade == nil), let chain = selectedChain, let id = chain == .custom ? selectedCustomChainID : chain.chainId else { return nil }
-        let token = manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hash = manualTxHash.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard token.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil else { return nil }
-        if routeMode == .innerCurve && hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) == nil { return nil }
-        let trade = AlertTradeContext(chainId:id, txHash:hash, wallet:"", token:token, target:"", kind:"manual")
+        guard let trade = TradeManualInput.context(chainId: id, route: routeMode, token: manualToken, txHash: manualTxHash) else { return nil }
         return AlertHistoryItem(id:item.id, level:item.level, title:item.title, message:item.message, createdAt:item.createdAt, trade:trade)
     }
 
@@ -703,7 +723,7 @@ struct QuickTradeCardView: View {
     }
 
     private var analysisState: TradeSimulationState {
-        if !hasTrustedTrade { return .warning(note: "请填写代币地址；内盘还需来源交易哈希") }
+        if !hasTrustedTrade { return .warning(note: routeMode == .innerCurve ? "请填写来源交易哈希；代币地址可留空" : "请填写代币合约地址") }
         if !canStartAnalysis { return .warning(note: "当前链或交易方向暂不支持") }
         if side == .sell, let snapshot, !snapshot.canSell { return .warning(note: "此内盘尚未接入卖出") }
         if side == .buy && !validAmount { return .warning(note: "请输入有效的买入金额") }

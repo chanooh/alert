@@ -3,6 +3,49 @@ import XCTest
 @testable import AlertCore
 
 final class AlertCoreTests: XCTestCase {
+    func testTradeInputCandidatesPreferLabeledTokenAndTransaction() {
+        let wallet = "0x" + String(repeating: "1", count: 40)
+        let token = "0x" + String(repeating: "a", count: 40)
+        let hash = "0x" + String(repeating: "b", count: 64)
+        let otherHash = "0x" + String(repeating: "c", count: 64)
+        let text = "BSC\n钱包: \(wallet)\nCA: \(token)\n历史: \(otherHash)\n交易哈希: \(hash)\n\(token.uppercased().replacingOccurrences(of: "0X", with: "0x"))"
+        let candidates = AlertTextParser.tradeInputCandidates(from: text)
+        XCTAssertEqual(candidates.preferredToken, token)
+        XCTAssertEqual(candidates.preferredTransaction, hash)
+        XCTAssertEqual(candidates.tokenAddresses.count, 2)
+        XCTAssertEqual(candidates.transactionHashes.count, 2)
+        let fromLinks = AlertTextParser.tradeInputCandidates(from: "https://example.test/token/\(token) https://example.test/tx/\(hash)")
+        XCTAssertEqual(fromLinks.preferredToken, token)
+        XCTAssertEqual(fromLinks.preferredTransaction, hash)
+    }
+
+    func testTradeInputCandidatesDoNotGuessAmbiguousOrWalletOnlyAddress() {
+        let wallet = "0x" + String(repeating: "1", count: 40)
+        let token = "0x" + String(repeating: "a", count: 40)
+        let hash = "0x" + String(repeating: "b", count: 64)
+        let walletOnly = AlertTextParser.tradeInputCandidates(from: "wallet: \(wallet)\ntx: \(hash)")
+        XCTAssertNil(walletOnly.preferredToken)
+        XCTAssertEqual(walletOnly.preferredTransaction, hash)
+        let ambiguous = AlertTextParser.tradeInputCandidates(from: "\(wallet) \(token)")
+        XCTAssertNil(ambiguous.preferredToken)
+        XCTAssertEqual(ambiguous.tokenAddresses.count, 2)
+        let unique = AlertTextParser.tradeInputCandidates(from: "\(token) \(hash)")
+        XCTAssertEqual(unique.preferredToken, token)
+        XCTAssertEqual(unique.preferredTransaction, hash)
+    }
+
+    func testManualInnerTradeAcceptsOnlyTransactionHash() throws {
+        let token = "0x" + String(repeating: "a", count: 40)
+        let hash = "0x" + String(repeating: "b", count: 64)
+        let inner = try XCTUnwrap(TradeManualInput.context(chainId: 56, route: .innerCurve, token: "", txHash: hash))
+        XCTAssertEqual(inner.txHash, hash)
+        XCTAssertEqual(inner.token, "")
+        XCTAssertNil(TradeManualInput.context(chainId: 56, route: .innerCurve, token: "invalid", txHash: hash))
+        XCTAssertNil(TradeManualInput.context(chainId: 56, route: .innerCurve, token: token, txHash: ""))
+        XCTAssertNil(TradeManualInput.context(chainId: 56, route: .outerDex, token: "", txHash: hash))
+        XCTAssertNotNil(TradeManualInput.context(chainId: 56, route: .outerDex, token: token, txHash: ""))
+    }
+
     func testServerTradeSignatureAndHistory() throws {
         let trade = AlertTradeContext(chainId: 33002, txHash: "0x" + String(repeating: "a", count: 64),
             wallet: "0x" + String(repeating: "b", count: 40), token: "0x" + String(repeating: "c", count: 40), target: "", kind: "curve-candidate")

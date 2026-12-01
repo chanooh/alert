@@ -41,6 +41,13 @@ public struct UrlRangeMatch: Equatable, Sendable {
     public let url: String
 }
 
+public struct TradeInputCandidates: Equatable, Sendable {
+    public let tokenAddresses: [String]
+    public let transactionHashes: [String]
+    public let preferredToken: String?
+    public let preferredTransaction: String?
+}
+
 public enum AlertTextParser {
     private static let urlRegex = try! NSRegularExpression(
         pattern: #"https?://[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+"#,
@@ -51,6 +58,18 @@ public enum AlertTextParser {
     )
     private static let evmAddressRegex = try! NSRegularExpression(
         pattern: #"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])"#
+    )
+    private static let labeledTokenRegex = try! NSRegularExpression(
+        pattern: #"(?:\bca\b|\btoken(?:\s*(?:address|ca|合约|地址))?\b|代币(?:合约|地址|CA)?|合约地址|资产)\s*[:：=#]?\s*(0x[0-9a-fA-F]{40})(?![0-9a-fA-F])|/token/(0x[0-9a-fA-F]{40})(?![0-9a-fA-F])"#,
+        options: [.caseInsensitive]
+    )
+    private static let labeledTxRegex = try! NSRegularExpression(
+        pattern: #"(?:\btx(?:\s*(?:hash|id))?\b|\btransaction(?:\s*hash)?\b|交易哈希|交易ID)\s*[:：=#]?\s*(0x[0-9a-fA-F]{64})(?![0-9a-fA-F])|/tx/(0x[0-9a-fA-F]{64})(?![0-9a-fA-F])"#,
+        options: [.caseInsensitive]
+    )
+    private static let labeledWalletRegex = try! NSRegularExpression(
+        pattern: #"(?:\b(?:wallet|trader|sender|recipient|owner)\b|钱包|玩家|交易者|发送者|接收者|持有者)\s*(?:地址)?\s*[:：=#]?\s*(0x[0-9a-fA-F]{40})(?![0-9a-fA-F])"#,
+        options: [.caseInsensitive]
     )
     private static let base58Regex = try! NSRegularExpression(
         pattern: #"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,90}(?![1-9A-HJ-NP-Za-km-z])"#
@@ -126,6 +145,35 @@ public enum AlertTextParser {
         }
 
         return out
+    }
+
+    public static func tradeInputCandidates(from text: String) -> TradeInputCandidates {
+        func unique(_ values: [String]) -> [String] {
+            var seen = Set<String>()
+            return values.filter { seen.insert($0.lowercased()).inserted }
+        }
+        func labeled(_ regex: NSRegularExpression) -> [String] {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return unique(regex.matches(in: text, range: range).compactMap { match in
+                for index in 1..<match.numberOfRanges {
+                    if let range = Range(match.range(at: index), in: text) { return String(text[range]) }
+                }
+                return nil
+            })
+        }
+        let entities = extractEntities(from: text)
+        let tokens = unique(entities.filter { $0.kind == .evmAddress }.map(\.value))
+        let transactions = unique(entities.filter { $0.kind == .evmTx }.map(\.value))
+        let wallets = Set(labeled(labeledWalletRegex).map { $0.lowercased() })
+        let unlabeledTokens = tokens.filter { !wallets.contains($0.lowercased()) }
+        func preferred(_ matches: [String], _ all: [String]) -> String? {
+            if matches.count == 1 { return matches[0] }
+            if matches.isEmpty && all.count == 1 { return all[0] }
+            return nil
+        }
+        return TradeInputCandidates(tokenAddresses: tokens, transactionHashes: transactions,
+                                    preferredToken: preferred(labeled(labeledTokenRegex), unlabeledTokens),
+                                    preferredTransaction: preferred(labeled(labeledTxRegex), transactions))
     }
 
     private static func looksLikeSolanaBase58(_ value: String) -> Bool {

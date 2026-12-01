@@ -89,5 +89,10 @@ final class LiveTradeEngineTests: XCTestCase {
         let manualAlert = AlertHistoryItem(id:"manual",level:.info,title:"manual",message:"",createdAt:1,trade:manualTrade)
         let manual = await engine.analyze(alert:manualAlert,chainOverride:.bsc,route:.outerDex,amountText:"1",settings:settings)
         XCTAssertTrue(manual.canExecute)
+        let txOnlyTrade = try XCTUnwrap(TradeManualInput.context(chainId: 56, route: .innerCurve, token: "", txHash: hash))
+        let txOnlyAlert = AlertHistoryItem(id:"tx-only",level:.info,title:"manual",message:"",createdAt:1,trade:txOnlyTrade)
+        let txOnly = await engine.analyze(alert:txOnlyAlert,chainOverride:.bsc,route:.innerCurve,amountText:"1",settings:settings)
+        XCTAssertTrue(txOnly.canExecute)
+        XCTAssertEqual(txOnly.tokenAddress,token)
     }
 }

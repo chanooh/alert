@@ -127,8 +127,14 @@ public actor LiveTradeEngine: TradeEngine {
         }
         do {
             try await ensureInitialized(settings)
-            var params: [String: Any] = ["chainId": trade.chainId, "token": trade.token]
-            if route == .innerCurve { params["txHash"] = trade.txHash; params["wallet"] = trade.wallet }
+            var params: [String: Any] = ["chainId": trade.chainId]
+            let inputToken = trade.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inputToken.isEmpty { params["token"] = inputToken }
+            if route == .innerCurve {
+                params["txHash"] = trade.txHash
+                let wallet = trade.wallet.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !wallet.isEmpty { params["wallet"] = wallet }
+            }
             if route == .outerDex && !paymentToken.isEmpty { params["paymentToken"] = paymentToken }
             if route == .outerDex {
                 params["credentialsFile"] = (settings.outerCredentialsFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

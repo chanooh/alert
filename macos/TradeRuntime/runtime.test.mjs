@@ -552,6 +552,15 @@ test('known calldata layout permits a single corroborated source; pool Swap is n
   } finally { ctx.cleanup(); }
 });
 
+test('a transaction hash alone derives the target from receipt transfers', async () => {
+  const pool=fixture(), ctx=await setup(pool);
+  try {
+    const a=await ctx.runtime.analyze({chainId:777,txHash:H('1')});
+    assert.equal(a.token,token); assert.equal(a.canExecute,true);
+    assert.equal(a.sourceFrom,source); assert.equal(a.monitoredWallet,source);
+  } finally {ctx.cleanup();}
+});
+
 test('known generic layout with zero minimum can use one source', async () => {
   const pool=fixture();
   pool.transactions.get(H('1')).input=gen.encodeFunctionData('buy',[token,1000n,0n,source]);

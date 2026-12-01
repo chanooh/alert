@@ -160,6 +160,19 @@ public enum TradeRouteMode: String, Codable, CaseIterable, Identifiable, Sendabl
     }
 }
 
+public enum TradeManualInput {
+    public static func context(chainId: Int, route: TradeRouteMode, token rawToken: String, txHash rawHash: String) -> AlertTradeContext? {
+        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = rawHash.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validToken = token.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil
+        let validHash = hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+        guard chainId > 0, token.isEmpty || validToken else { return nil }
+        if route == .innerCurve { guard validHash else { return nil } }
+        else { guard validToken else { return nil } }
+        return AlertTradeContext(chainId: chainId, txHash: validHash ? hash : "", wallet: "", token: token, target: "", kind: "manual")
+    }
+}
+
 public enum TradeSide: String, Codable, CaseIterable, Identifiable, Sendable {
     case buy
     case sell
