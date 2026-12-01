@@ -95,4 +95,79 @@ final class LiveTradeEngineTests: XCTestCase {
         XCTAssertTrue(txOnly.canExecute)
         XCTAssertEqual(txOnly.tokenAddress,token)
     }
+
+    func testPortfolioSpeedUpAndCancelBridge() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("worker.sh")
+        let token = "0x" + String(repeating: "c", count: 40)
+        let hash = "0x" + String(repeating: "a", count: 64)
+        let newHash = "0x" + String(repeating: "f", count: 64)
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"portfolio"'*) printf '{"id":"%s","ok":true,"result":{"account":"0x0000000000000000000000000000000000000001","holdings":[{"chainId":56,"token":"TOKEN","symbol":"MEME","balance":"123.45","balanceRaw":"123450000000000000000","decimals":18,"buyCount":2,"sellCount":0,"pendingCount":1,"lastActivityAt":"2026-12-01T12:00:00Z","lastRoute":"inner","lastSourceTxHash":"HASH"}],"orders":[{"chainId":56,"nonce":7,"txHash":"HASH","status":"pending","kind":"buy","token":"TOKEN","amount":"0.1","createdAt":"2026-12-01T12:00:00Z"}],"blocked":[{"chainId":56,"txHash":"HASH","kind":"approval"}]}}\n' "$id" ;;
+            *'"speedUp"'*) printf '{"id":"%s","ok":true,"result":{"status":"confirmed","txHash":"NEWHASH","chainId":56,"kind":"buy"}}\n' "$id" ;;
+            *'"cancelTx"'*) printf '{"id":"%s","ok":true,"result":{"status":"confirmed","txHash":"NEWHASH","chainId":56,"kind":"cancel"}}\n' "$id" ;;
+            *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "TOKEN", with: token)
+            .replacingOccurrences(of: "NEWHASH", with: newHash)
+            .replacingOccurrences(of: "HASH", with: hash)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let registry = dir.appendingPathComponent("registry.json")
+        try "{\"chains\":[]}".write(to: registry, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: registry)
+        var settings = TradeSettings(walletVaultDirectory: dir.path)
+        settings.setProfile(ChainTradeProfile(rpcUrl: "https://example.invalid", quickAmounts: ["0.1"]), for: .bsc)
+
+        let portfolio = await engine.portfolio(chainId: nil, settings: settings)
+        XCTAssertNil(portfolio.error)
+        XCTAssertEqual(portfolio.holdings.count, 1)
+        XCTAssertEqual(portfolio.holdings[0].symbol, "MEME")
+        XCTAssertTrue(portfolio.holdings[0].hasPositiveBalance)
+        XCTAssertEqual(portfolio.orders.count, 1)
+        XCTAssertTrue(portfolio.orders[0].canSpeedUpOrCancel)
+        XCTAssertEqual(portfolio.blocked.count, 1)
+
+        let sped = await engine.speedUp(chainId: 56, txHash: hash, gasBumpBps: 13000, settings: settings)
+        XCTAssertTrue(sped.success)
+        XCTAssertEqual(sped.txHash, newHash)
+
+        let cancelled = await engine.cancelTx(chainId: 56, txHash: hash, gasBumpBps: 13500, settings: settings)
+        XCTAssertTrue(cancelled.success)
+        XCTAssertEqual(cancelled.status, "confirmed")
+    }
+
+    func testQuickPasteParserAndPaymentAssetAmountsManagement() throws {
+        let token = "0x1234567890abcdef1234567890abcdef12345678"
+        let tx = "0x" + String(repeating: "a1b2c3d4", count: 8)
+
+        let parsedToken = TradeQuickPasteParser.parse("https://basescan.org/token/\(token)")
+        XCTAssertEqual(parsedToken.chain, .base)
+        XCTAssertEqual(parsedToken.token?.lowercased(), token)
+        XCTAssertEqual(parsedToken.suggestedRoute, .outerDex)
+
+        let parsedTx = TradeQuickPasteParser.parse("https://bscscan.com/tx/\(tx)")
+        XCTAssertEqual(parsedTx.chain, .bsc)
+        XCTAssertEqual(parsedTx.txHash?.lowercased(), tx)
+        XCTAssertEqual(parsedTx.suggestedRoute, .innerCurve)
+
+        var settings = TradeSettings()
+        settings.setProfile(ChainTradeProfile(rpcUrl: "", quickAmounts: ["0.1"], assetQuickAmounts: [token: ["10", "50"]]), for: .bsc)
+        XCTAssertEqual(settings.savedPaymentAssetAmounts.count, 1)
+        XCTAssertEqual(settings.savedPaymentAssetAmounts[0].amounts, ["10", "50"])
+        settings.removePaymentAssetAmounts(chainId: 56, tokenAddress: token)
+        XCTAssertTrue(settings.savedPaymentAssetAmounts.isEmpty)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let envFile = dir.appendingPathComponent(".env")
+        try "OKX_API_KEY=k\nOKX_SECRET_KEY=s\nOKX_PASSPHRASE=p\n".write(to: envFile, atomically: true, encoding: .utf8)
+        XCTAssertTrue(OkxCredentialsStatus.inspect(file: envFile.path).isReady)
+    }
 }

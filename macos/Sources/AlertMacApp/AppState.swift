@@ -5,6 +5,37 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
+enum MainWorkspaceTab: String, CaseIterable, Identifiable {
+    case alerts
+    case tradeDesk
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .alerts: return "通知"
+        case .tradeDesk: return "交易 / 持仓"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .alerts: return "bell.badge"
+        case .tradeDesk: return "bolt.horizontal.circle"
+        }
+    }
+}
+
+struct TradeDeskSeed: Equatable {
+    let id = UUID()
+    let chain: TradeChain
+    let customChainId: Int?
+    let route: TradeRouteMode
+    let side: TradeSide
+    let token: String
+    let txHash: String
+}
+
 struct ToastBanner: Equatable {
     let id = UUID()
     let message: String
@@ -38,6 +69,10 @@ final class AppState: ObservableObject {
     @Published var config: AppConfig
     @Published var history: [AlertHistoryItem]
     @Published var mqttStatus: MqttRuntimeStatus = MqttRuntimeStatus()
+    @Published var activeWorkspace: MainWorkspaceTab = .alerts
+    @Published var tradeDeskSeed: TradeDeskSeed?
+    @Published var portfolio: TradePortfolioSnapshot = TradePortfolioSnapshot()
+    @Published var isLoadingPortfolio: Bool = false
     @Published var selectedFilter: InboxFilter = .all
     @Published var searchQuery: String = ""
     @Published var selectedAlertId: String?
@@ -329,6 +364,35 @@ final class AppState: ObservableObject {
         await tradeEngine.transactionHistory(chainId: chainId, token: token, settings: settings)
     }
 
+    func refreshPortfolio(chainId: Int? = nil) async {
+        isLoadingPortfolio = true
+        let snap = await tradeEngine.portfolio(chainId: chainId, settings: config.trade)
+        portfolio = snap
+        isLoadingPortfolio = false
+    }
+
+    func speedUpTransaction(chainId: Int, txHash: String, gasBumpBps: Int = 13000) async -> TxReplacementResult {
+        let result = await tradeEngine.speedUp(chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, settings: config.trade)
+        showToast(result.message)
+        await refreshPortfolio()
+        return result
+    }
+
+    func cancelTransaction(chainId: Int, txHash: String, gasBumpBps: Int = 13500) async -> TxReplacementResult {
+        let result = await tradeEngine.cancelTx(chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, settings: config.trade)
+        showToast(result.message)
+        await refreshPortfolio()
+        return result
+    }
+
+    func openTradeDesk(chainId: Int, route: TradeRouteMode, side: TradeSide, token: String, txHash: String = "") {
+        let known = TradeChain.from(chainId: chainId)
+        let chain: TradeChain = known ?? .custom
+        let customId: Int? = known == nil ? chainId : nil
+        tradeDeskSeed = TradeDeskSeed(chain: chain, customChainId: customId, route: route, side: side, token: token, txHash: txHash)
+        activeWorkspace = .tradeDesk
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         guard Bundle.main.bundleURL.pathExtension == "app" else {
             showToast("请先从 Alert.app 启动后再开启登录自启")
@@ -425,6 +489,7 @@ final class AppState: ObservableObject {
     }
 
     func selectAndFocusAlert(_ id: String) {
+        activeWorkspace = .alerts
         selectAlert(id)
         NSApp.activate(ignoringOtherApps: true)
         openMainWindowHandler?()

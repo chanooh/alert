@@ -21,21 +21,25 @@ struct MainWindowView: View {
                     }
                 }
 
-                NavigationSplitView {
-                    InboxSidebarView(
-                        appState: appState,
-                        searchFocused: $searchFocused,
-                        showBatchDeleteConfirm: $showBatchDeleteConfirm
-                    )
-                    .navigationSplitViewColumnWidth(min: 330, ideal: 390, max: 520)
-                } detail: {
-                    if let selected = appState.selectedAlert {
-                        DetailView(appState: appState, item: selected)
-                    } else {
-                        EmptyDetailView(isConfigured: appState.isConfigured) {
-                            appState.showSettingsSheet = true
+                if appState.activeWorkspace == .alerts {
+                    NavigationSplitView {
+                        InboxSidebarView(
+                            appState: appState,
+                            searchFocused: $searchFocused,
+                            showBatchDeleteConfirm: $showBatchDeleteConfirm
+                        )
+                        .navigationSplitViewColumnWidth(min: 330, ideal: 390, max: 520)
+                    } detail: {
+                        if let selected = appState.selectedAlert {
+                            DetailView(appState: appState, item: selected)
+                        } else {
+                            EmptyDetailView(isConfigured: appState.isConfigured) {
+                                appState.showSettingsSheet = true
+                            }
                         }
                     }
+                } else {
+                    TradeDeskView(appState: appState)
                 }
             }
 
@@ -51,6 +55,47 @@ struct MainWindowView: View {
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 ConnectionStatusPill(status: appState.mqttStatus)
+            }
+
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 4) {
+                    ForEach(MainWorkspaceTab.allCases) { tab in
+                        let active = appState.activeWorkspace == tab
+                        Button {
+                            appState.activeWorkspace = tab
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.systemImage)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(tab.label)
+                                    .font(.system(size: 12, weight: active ? .bold : .medium))
+                                if tab == .alerts && appState.unreadCount > 0 {
+                                    Text("\(min(appState.unreadCount, 99))")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(active ? Color.accentColor : Color.secondary.opacity(0.25), in: Capsule())
+                                        .foregroundStyle(active ? .white : .primary)
+                                }
+                                if tab == .tradeDesk && !appState.portfolio.blocked.isEmpty {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 7, height: 7)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                active ? Color.accentColor.opacity(0.18) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .foregroundStyle(active ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             ToolbarItemGroup(placement: .primaryAction) {

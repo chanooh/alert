@@ -17,6 +17,10 @@ const validChain = n => Number.isSafeInteger(n) && n > 0;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ceilMul = (n, bps) => (n * BigInt(bps) + 9999n) / 10000n;
 const cleanReceipt = r => r ? { transactionHash: r.transactionHash, status: r.status, blockNumber: r.blockNumber, gasUsed: r.gasUsed } : undefined;
+const TERMINAL_STATUSES = ['confirmed', 'reverted', 'abandoned', 'replaced'];
+const serializeFees = fees => fees?.type === 'eip1559'
+  ? { type: 'eip1559', maxFeePerGas: fees.maxFeePerGas.toString(), maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString() }
+  : fees?.gasPrice != null ? { type: 'legacy', gasPrice: fees.gasPrice.toString() } : undefined;
 const transferTopic = id('Transfer(address,address,uint256)').toLowerCase();
 function assetReceived(receipt, entry) {
   if (!receipt || !entry || entry.kind !== 'buy' || BigInt(receipt.status) !== 1n) return undefined;
@@ -68,7 +72,7 @@ export class TradeRuntime {
     this.analyses.clear();
     this.journal ??= new Journal(stateDirectory);
     await this.recover();
-    return { address: this.address, chains: chains.map(c => ({ chainId: c.chainId, rpcCount: c.rpcUrls.length })), unresolved: this.journal.entries.filter(e => !['confirmed', 'reverted', 'abandoned'].includes(e.status)).length };
+    return { address: this.address, chains: chains.map(c => ({ chainId: c.chainId, rpcCount: c.rpcUrls.length })), unresolved: this.journal.entries.filter(e => !TERMINAL_STATUSES.includes(e.status)).length };
   }
   pool(chainId) {
     if (!this.signer) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
@@ -146,13 +150,23 @@ export class TradeRuntime {
   async recover() {
     this.blocked.clear();
     for (const entry of this.journal.entries) {
-      if (entry.wallet !== this.address || ['confirmed', 'reverted', 'abandoned'].includes(entry.status)) continue;
+      if (entry.wallet !== this.address || TERMINAL_STATUSES.includes(entry.status)) continue;
       this.nonces.set(entry.chainId, Math.max(this.nonces.get(entry.chainId) ?? 0, entry.nonce + 1));
       if (!this.chains.has(entry.chainId)) continue;
       try { await this.status({ chainId: entry.chainId, txHash: entry.txHash }); }
       catch { /* Retain the persisted unresolved state. */ }
     }
     this.refreshBlocks();
+  }
+  markNoncePeersReplaced(chainId, nonce, winningHash) {
+    if (!this.journal || nonce == null) return;
+    const winLower = winningHash.toLowerCase();
+    for (const peer of this.journal.entries) {
+      if (peer.wallet === this.address && peer.chainId === chainId && peer.nonce === nonce &&
+          peer.txHash.toLowerCase() !== winLower && !TERMINAL_STATUSES.includes(peer.status)) {
+        this.journal.update(peer.txHash, { status: 'replaced', replacedBy: winningHash });
+      }
+    }
   }
   refreshBlocks() {
     this.blocked.clear();
@@ -166,14 +180,112 @@ export class TradeRuntime {
     if (!this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
     return { intents: this.journal.entries.filter(e => e.wallet === this.address && (chainId == null || e.chainId === chainId)).map(e => ({ ...e })) };
   }
+  async portfolio({ chainId } = {}) {
+    if (!this.signer || !this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
+    const mine = this.journal.entries.filter(e => e.wallet === this.address && (chainId == null || e.chainId === chainId));
+    const orders = mine.slice().reverse().slice(0, 100).map(e => ({
+      intentId: e.intentId,
+      chainId: e.chainId,
+      nonce: e.nonce,
+      txHash: e.txHash,
+      status: e.status,
+      kind: e.kind,
+      token: e.token ?? '',
+      amount: e.amount ?? '',
+      payment: e.payment ?? null,
+      entry: e.entry ?? '',
+      createdAt: e.createdAt ?? '',
+      assetReceived: e.assetReceived ?? null,
+      sourceTxHash: e.sourceTxHash ?? '',
+      route: e.route ?? '',
+      replacesTxHash: e.replacesTxHash ?? '',
+      replacedBy: e.replacedBy ?? ''
+    }));
+    const tokenMap = new Map();
+    for (const e of mine) {
+      if (!e.token || !/^0x[0-9a-fA-F]{40}$/.test(e.token)) continue;
+      const key = `${e.chainId}:${e.token.toLowerCase()}`;
+      let rec = tokenMap.get(key);
+      if (!rec) {
+        rec = {
+          chainId: e.chainId,
+          token: e.token.toLowerCase(),
+          buyCount: 0,
+          sellCount: 0,
+          pendingCount: 0,
+          lastActivityAt: e.createdAt ?? '',
+          lastEntry: e.entry ?? '',
+          lastRoute: e.route ?? '',
+          lastSourceTxHash: e.sourceTxHash ?? ''
+        };
+        tokenMap.set(key, rec);
+      }
+      if (e.kind === 'buy' && e.status === 'confirmed') rec.buyCount += 1;
+      if (e.kind === 'sell' && e.status === 'confirmed') rec.sellCount += 1;
+      if (['signed', 'pending', 'broadcast_unknown'].includes(e.status)) rec.pendingCount += 1;
+      if ((e.createdAt ?? '') >= rec.lastActivityAt) {
+        rec.lastActivityAt = e.createdAt ?? rec.lastActivityAt;
+        if (e.entry && e.entry !== 'self-cancel') rec.lastEntry = e.entry;
+        if (e.route) rec.lastRoute = e.route;
+        if (e.sourceTxHash) rec.lastSourceTxHash = e.sourceTxHash;
+      }
+    }
+    const candidates = [...tokenMap.values()]
+      .sort((a, b) => (b.lastActivityAt || '').localeCompare(a.lastActivityAt || ''))
+      .slice(0, 40);
+    const holdings = await Promise.all(candidates.map(async item => {
+      const pool = this.chains.get(item.chainId);
+      if (!pool) return { ...item, symbol: '', decimals: null, balance: null, balanceRaw: null, balanceError: 'CHAIN_NOT_CONFIGURED' };
+      try {
+        const [rawBal, decRaw, sym] = await Promise.all([
+          this.readUint(pool, item.token, 'balanceOf', [this.address]),
+          this.readUint(pool, item.token, 'decimals', []).catch(() => 18n),
+          pool.call('eth_call', [{ to: item.token, data: erc20.encodeFunctionData('symbol', []) }, 'latest'])
+            .then(res => String(erc20.decodeFunctionResult('symbol', res)[0]).slice(0, 24))
+            .catch(() => '')
+        ]);
+        const decimals = Number(decRaw);
+        return {
+          ...item,
+          symbol: sym,
+          decimals,
+          balance: formatUnitsExact(rawBal, decimals),
+          balanceRaw: rawBal.toString(),
+          balanceError: null
+        };
+      } catch {
+        return { ...item, symbol: '', decimals: null, balance: null, balanceRaw: null, balanceError: 'BALANCE_UNAVAILABLE' };
+      }
+    }));
+    holdings.sort((a, b) => {
+      const aPos = a.balanceRaw && BigInt(a.balanceRaw) > 0n ? 1 : 0;
+      const bPos = b.balanceRaw && BigInt(b.balanceRaw) > 0n ? 1 : 0;
+      if (aPos !== bPos) return bPos - aPos;
+      return (b.lastActivityAt || '').localeCompare(a.lastActivityAt || '');
+    });
+    const blocked = [...this.blocked.entries()]
+      .filter(([cid]) => chainId == null || cid === chainId)
+      .map(([cid, info]) => ({ chainId: cid, txHash: info.hash, kind: info.kind }));
+    return { account: this.address, holdings, orders, blocked };
+  }
   async status({ chainId, txHash } = {}) {
     const pool = this.pool(chainId);
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash ?? '')) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid transaction hash');
     const [receipt, tx] = await Promise.all([pool.call('eth_getTransactionReceipt', [txHash]), pool.call('eth_getTransactionByHash', [txHash])]);
     const entry = this.journal.entries.find(e => e.chainId === chainId && e.txHash.toLowerCase() === txHash.toLowerCase());
-    const status = receipt ? BigInt(receipt.status) === 1n ? 'confirmed' : 'reverted' : tx ? 'pending' : entry?.status === 'abandoned' ? 'abandoned' : entry ? 'broadcast_unknown' : 'unknown';
+    let status = receipt ? BigInt(receipt.status) === 1n ? 'confirmed' : 'reverted' : tx ? 'pending' : entry?.status === 'abandoned' ? 'abandoned' : entry?.status === 'replaced' ? 'replaced' : entry ? 'broadcast_unknown' : 'unknown';
+    if (!receipt && !tx && entry && !TERMINAL_STATUSES.includes(entry.status)) {
+      const peerWon = this.journal.entries.find(e =>
+        e.wallet === this.address && e.chainId === chainId && e.nonce === entry.nonce &&
+        e.txHash.toLowerCase() !== entry.txHash.toLowerCase() && ['confirmed', 'reverted'].includes(e.status)
+      );
+      if (peerWon) status = 'replaced';
+    }
     const received = assetReceived(receipt, entry);
-    if (entry) this.journal.update(txHash, { status, ...(received ? { assetReceived: received } : {}) });
+    if (entry) {
+      this.journal.update(txHash, { status, ...(received ? { assetReceived: received } : {}) });
+      if (receipt) this.markNoncePeersReplaced(chainId, entry.nonce, entry.txHash);
+    }
     this.refreshBlocks();
     return { status, chainId, txHash, ...(entry ? {kind:entry.kind} : {}), ...(receipt ? { receipt: cleanReceipt(receipt) } : {}), ...(received ? { assetReceived: received } : {}) };
   }
@@ -201,6 +313,146 @@ export class TradeRuntime {
       this.nonces.delete(chainId); this.refreshBlocks();
       return {txHash, status:'abandoned'};
     } finally { if (this.queues.get(chainId) === gate) this.queues.delete(chainId); finish(); }
+  }
+  async bumpedFees(pool, prevFees, rpcTx, bumpBps) {
+    const net = await this.fees(pool, bumpBps);
+    const minBump = Math.max(bumpBps, 11500);
+    const bump = v => ceilMul(BigInt(v), minBump) + 1n;
+    const prevMax = prevFees?.maxFeePerGas ?? rpcTx?.maxFeePerGas;
+    const prevPrio = prevFees?.maxPriorityFeePerGas ?? rpcTx?.maxPriorityFeePerGas;
+    const prevGasPrice = prevFees?.gasPrice ?? rpcTx?.gasPrice;
+    if (net.type === 'eip1559' || (prevMax != null && prevPrio != null)) {
+      let maxPriorityFeePerGas = net.type === 'eip1559' ? net.maxPriorityFeePerGas : net.gasPrice;
+      let maxFeePerGas = net.type === 'eip1559' ? net.maxFeePerGas : net.gasPrice;
+      if (prevPrio != null) {
+        const p = bump(prevPrio);
+        if (p > maxPriorityFeePerGas) maxPriorityFeePerGas = p;
+      }
+      if (prevMax != null) {
+        const m = bump(prevMax);
+        if (m > maxFeePerGas) maxFeePerGas = m;
+      } else if (prevGasPrice != null) {
+        const m = bump(prevGasPrice);
+        if (m > maxFeePerGas) maxFeePerGas = m;
+      }
+      if (maxFeePerGas < maxPriorityFeePerGas) maxFeePerGas = maxPriorityFeePerGas;
+      return { type: 'eip1559', maxPriorityFeePerGas, maxFeePerGas };
+    }
+    let gasPrice = net.gasPrice;
+    if (prevGasPrice != null) {
+      const g = bump(prevGasPrice);
+      if (g > gasPrice) gasPrice = g;
+    }
+    return { type: 'legacy', gasPrice };
+  }
+  async replacePendingTx({ chainId, txHash, gasBumpBps = 13000, mode }) {
+    const pool = this.pool(chainId);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(txHash ?? '')) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid transaction hash');
+    if (!Number.isInteger(gasBumpBps) || gasBumpBps < 11500 || gasBumpBps > 50000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid gas bump multiplier');
+    if (this.queues.has(chainId)) throw new RuntimeError('BUSY', 'An execution is in progress on this chain');
+    let finish;
+    const gate = new Promise(resolve => { finish = resolve; });
+    this.queues.set(chainId, gate);
+    try {
+      const entry = this.journal.entries.find(e => e.chainId === chainId && e.wallet === this.address && e.txHash.toLowerCase() === txHash.toLowerCase());
+      if (!entry || !['pending', 'signed', 'broadcast_unknown'].includes(entry.status)) {
+        throw new RuntimeError('INVALID_ARGUMENT', 'No pending local transaction with this hash');
+      }
+      const [receipt, rpcTx] = await Promise.all([
+        pool.call('eth_getTransactionReceipt', [txHash]).catch(() => null),
+        pool.call('eth_getTransactionByHash', [txHash]).catch(() => null)
+      ]);
+      if (receipt) {
+        await this.status({ chainId, txHash });
+        throw new RuntimeError('ALREADY_MINED', 'Transaction is already mined');
+      }
+      const fees = await this.bumpedFees(pool, entry.fees, rpcTx, gasBumpBps);
+      let payload;
+      let kind;
+      if (mode === 'cancel') {
+        payload = { to: this.address, data: '0x', value: 0n, gas: 21000n };
+        kind = 'cancel';
+      } else {
+        const to = entry.tx?.to ?? rpcTx?.to;
+        const data = entry.tx?.data ?? rpcTx?.input ?? rpcTx?.data ?? '0x';
+        const value = entry.tx?.value != null ? BigInt(entry.tx.value) : BigInt(rpcTx?.value ?? 0);
+        if (!to) throw new RuntimeError('TX_DATA_UNAVAILABLE', 'Original transaction payload is unavailable for speed-up');
+        let gas = entry.tx?.gas != null ? BigInt(entry.tx.gas) : rpcTx?.gas != null ? BigInt(rpcTx.gas) : null;
+        if (gas == null) {
+          const est = BigInt(await pool.call('eth_estimateGas', [{ from: this.address, to, data, value: hex(value) }]));
+          gas = ceilMul(est, 12000);
+        }
+        payload = { to, data, value, gas };
+        kind = entry.kind;
+      }
+      const raw = await this.signer.signTransaction({ chainId, nonce: entry.nonce, to: payload.to, data: payload.data, value: payload.value, gas: payload.gas, ...fees });
+      const newHash = keccak256(raw);
+      this.journal.add({
+        intentId: `${entry.intentId}-${mode}-${randomUUID().slice(0, 8)}`,
+        chainId,
+        nonce: entry.nonce,
+        txHash: newHash,
+        status: 'signed',
+        kind,
+        wallet: this.address,
+        token: entry.token,
+        amount: mode === 'cancel' ? '0' : entry.amount,
+        payment: entry.payment,
+        entry: mode === 'cancel' ? 'self-cancel' : entry.entry,
+        sourceTxHash: entry.sourceTxHash,
+        route: entry.route,
+        replacesTxHash: entry.txHash,
+        tx: { to: payload.to, data: payload.data, value: hex(payload.value), gas: hex(payload.gas) },
+        fees: serializeFees(fees),
+        createdAt: new Date().toISOString()
+      });
+      try {
+        const returned = await pool.broadcast(raw);
+        if (returned.toLowerCase() !== newHash.toLowerCase()) throw new RuntimeError('BROADCAST_UNKNOWN', 'RPC returned a different transaction hash');
+      } catch (error) {
+        this.journal.update(newHash, { status: 'broadcast_unknown' });
+        this.refreshBlocks();
+        if (error.code === 'BROADCAST_UNKNOWN') {
+          return { status: 'broadcast_unknown', txHash: newHash, replacesTxHash: entry.txHash, nonce: entry.nonce, chainId, kind };
+        }
+        throw error;
+      }
+      this.journal.update(newHash, { status: 'pending' });
+      this.journal.update(entry.txHash, { replacedBy: newHash });
+      const started = Date.now(), timeoutMs = Math.min(this.receiptTimeoutMs, 15000);
+      do {
+        const [newReceipt, oldReceipt] = await Promise.all([
+          pool.call('eth_getTransactionReceipt', [newHash]).catch(() => null),
+          pool.call('eth_getTransactionReceipt', [entry.txHash]).catch(() => null)
+        ]);
+        if (newReceipt) {
+          const status = BigInt(newReceipt.status) === 1n ? 'confirmed' : 'reverted';
+          const received = assetReceived(newReceipt, this.journal.entries.find(e => e.txHash === newHash));
+          this.journal.update(newHash, { status, ...(received ? { assetReceived: received } : {}) });
+          this.markNoncePeersReplaced(chainId, entry.nonce, newHash);
+          this.refreshBlocks();
+          return { status, txHash: newHash, replacesTxHash: entry.txHash, nonce: entry.nonce, chainId, kind, receipt: cleanReceipt(newReceipt), ...(received ? { assetReceived: received } : {}) };
+        }
+        if (oldReceipt) {
+          const oldStatus = BigInt(oldReceipt.status) === 1n ? 'confirmed' : 'reverted';
+          const oldReceived = assetReceived(oldReceipt, entry);
+          this.journal.update(entry.txHash, { status: oldStatus, ...(oldReceived ? { assetReceived: oldReceived } : {}) });
+          this.markNoncePeersReplaced(chainId, entry.nonce, entry.txHash);
+          this.refreshBlocks();
+          return { status: 'replaced', txHash: newHash, replacesTxHash: entry.txHash, winningTxHash: entry.txHash, nonce: entry.nonce, chainId, kind };
+        }
+        if (Date.now() - started >= timeoutMs) break;
+        await this.sleep(Math.min(1000, timeoutMs - (Date.now() - started)));
+      } while (true);
+      this.refreshBlocks();
+      return { status: 'pending', txHash: newHash, replacesTxHash: entry.txHash, nonce: entry.nonce, chainId, kind };
+    } finally { if (this.queues.get(chainId) === gate) this.queues.delete(chainId); finish(); }
+  }
+  async speedUp({ chainId, txHash, gasBumpBps = 13000 } = {}) {
+    return this.replacePendingTx({ chainId, txHash, gasBumpBps, mode: 'speedup' });
+  }
+  async cancelTx({ chainId, txHash, gasBumpBps = 13500 } = {}) {
+    return this.replacePendingTx({ chainId, txHash, gasBumpBps, mode: 'cancel' });
   }
   execute(params = {}) {
     const analysis = this.analyses.get(params.analysisId);
@@ -266,11 +518,17 @@ export class TradeRuntime {
     const pendingNonce = Number(BigInt(await pool.call('eth_getTransactionCount', [this.address, 'pending'])));
     const nonce = Math.max(pendingNonce, this.nonces.get(chainId) ?? 0);
     const gas = BigInt(await pool.call('eth_estimateGas', [{ from: this.address, to: tx.to, data: tx.data, value: hex(tx.value) }]));
+    const gasLimit = ceilMul(gas, 12000);
     const fees = await this.fees(pool, multiplier);
-    const raw = await this.signer.signTransaction({ chainId, nonce, to: tx.to, data: tx.data, value: tx.value, gas: ceilMul(gas, 12000), ...fees });
+    const raw = await this.signer.signTransaction({ chainId, nonce, to: tx.to, data: tx.data, value: tx.value, gas: gasLimit, ...fees });
     const hash = keccak256(raw);
     this.journal.add({ intentId: intent.intentId, chainId, nonce, txHash: hash, status: 'signed', kind, wallet: this.address,
-      token: intent.token, amount: intent.amount, payment: intent.payment, entry: intent.entry, createdAt: new Date().toISOString() });
+      token: intent.token, amount: intent.amount, payment: intent.payment, entry: intent.entry,
+      ...(intent.sourceTxHash ? { sourceTxHash: intent.sourceTxHash } : {}),
+      ...(intent.route ? { route: intent.route } : {}),
+      tx: { to: tx.to, data: tx.data, value: hex(tx.value), gas: hex(gasLimit) },
+      fees: serializeFees(fees),
+      createdAt: new Date().toISOString() });
     this.blocked.set(chainId, { hash, kind });
     try {
       const returned = await pool.broadcast(raw);
@@ -318,14 +576,14 @@ export class TradeRuntime {
         if (!implCode || implCode === '0x' || keccak256(implCode) !== plan.implementationCodeHash) throw new RuntimeError('ENTRY_CHANGED', 'Proxy implementation code changed; analyze the transaction again');
       }
     }
-    if (side === 'sell') return this.sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId});
+    if (side === 'sell') return this.sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, sourceTxHash: analysis.public?.sourceTxHash});
     if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 10000 || !Number.isInteger(gasMultiplierBps) || gasMultiplierBps < 1 || gasMultiplierBps > 100000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid slippage or gas multiplier');
     if (typeof amount !== 'string' || !/^\d+(\.\d+)?$/.test(amount)) throw new RuntimeError('INVALID_ARGUMENT', 'Amount must be a positive decimal string');
     let units;
     try { units = parseUnitsExact(amount, plan.payment.decimals); } catch { throw new RuntimeError('INVALID_AMOUNT', 'Invalid amount or payment asset precision'); }
     if (units <= 0n) throw new RuntimeError('INVALID_AMOUNT', 'Amount must be positive');
     const approvalTxHashes = [];
-    const intent = { intentId, token: plan.token, amount, payment: plan.payment, entry: plan.to };
+    const intent = { intentId, token: plan.token, amount, payment: plan.payment, entry: plan.to, route: 'inner', sourceTxHash: analysis.public?.sourceTxHash };
     const output = (result, stage = 'buy') => ({ ...result, stage, intentId, chainId, token: plan.token, amount, approvalTxHashes });
     const nativeBalance = BigInt(await pool.call('eth_getBalance', [this.address, 'pending']));
     if (plan.payment.kind === 'native' && nativeBalance < units) throw new RuntimeError('INSUFFICIENT_BALANCE', 'Insufficient native payment balance');
@@ -362,14 +620,14 @@ export class TradeRuntime {
     await this.simulate(pool, buy);
     return output(await this.send(pool, chainId, buy, gasMultiplierBps, 'buy', intent));
   }
-  async sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId}) {
+  async sellInner(pool, chainId, plan, {amount, slippageBps, gasMultiplierBps, intentId, sourceTxHash}) {
     if (!['asciienv','rhfun','fourclassic','flap'].includes(plan.kind)) throw new RuntimeError('UNSUPPORTED_ROUTE','No verified inner sell route for this launchpad');
     if (!Number.isInteger(slippageBps) || slippageBps<0 || slippageBps>10000 || !Number.isInteger(gasMultiplierBps) || gasMultiplierBps<1 || gasMultiplierBps>100000) throw new RuntimeError('INVALID_ARGUMENT','Invalid slippage or gas multiplier');
     if (!/^(25|50|75|100)%$/.test(amount)) throw new RuntimeError('INVALID_AMOUNT','Invalid sell percentage');
     if (plan.kind !== 'flap' && slippageBps !== 10000) throw new RuntimeError('QUOTE_UNAVAILABLE','This inner sell route does not yet have a verified quote');
     const units=(await this.readUint(pool,plan.token,'balanceOf',[this.address]))*BigInt(parseInt(amount,10))/100n;
     if (units<=0n) throw new RuntimeError('INSUFFICIENT_BALANCE','Token balance is zero');
-    const intent={intentId,token:plan.token,amount,payment:plan.payment,entry:plan.to}, approvalTxHashes=[];
+    const intent={intentId,token:plan.token,amount,payment:plan.payment,entry:plan.to,route:'inner',sourceTxHash}, approvalTxHashes=[];
     const allowance=await this.readUint(pool,plan.token,'allowance',[this.address,plan.to]);
     if (allowance<units) {
       const approval = n=>({to:plan.token,value:0n,data:erc20.encodeFunctionData('approve',[plan.to,n])});
@@ -404,7 +662,7 @@ export class TradeRuntime {
     if (from===NATIVE) {
       if (BigInt(await pool.call('eth_getBalance',[this.address,'pending']))<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient native balance');
     } else if (await this.readUint(pool,from,'balanceOf',[this.address])<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient token balance');
-    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:'OKX'};
+    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:'OKX',route:'outer'};
     const approvalTxHashes=[];
     if (from!==NATIVE) {
       const spender=await dex.approval({chainId,token:from,amount:units,expectedSpender:plan.spender});

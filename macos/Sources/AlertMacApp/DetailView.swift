@@ -66,7 +66,19 @@ struct DetailView: View {
                             .foregroundStyle(.secondary)
 
                         ForEach(entities) { entity in
-                            EntityRowView(entity: entity) { message in
+                            EntityRowView(
+                                entity: entity,
+                                onOpenTradeDesk: (entity.kind == .evmAddress || entity.kind == .evmTx) ? {
+                                    let inferredId = item.trade?.chainId
+                                        ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
+                                        ?? 56
+                                    if entity.kind == .evmTx {
+                                        appState.openTradeDesk(chainId: inferredId, route: .innerCurve, side: .buy, token: "", txHash: entity.value)
+                                    } else {
+                                        appState.openTradeDesk(chainId: inferredId, route: .outerDex, side: .buy, token: entity.value)
+                                    }
+                                } : nil
+                            ) { message in
                                 appState.showToast(message)
                             }
                         }
@@ -122,6 +134,7 @@ struct DetailView: View {
 
 private struct EntityRowView: View {
     let entity: ExtractedEntity
+    var onOpenTradeDesk: (() -> Void)? = nil
     let onFeedback: (String) -> Void
 
     var body: some View {
@@ -137,6 +150,15 @@ private struct EntityRowView: View {
                     .textSelection(.enabled)
             }
             Spacer(minLength: 8)
+            if let onOpenTradeDesk {
+                Button {
+                    onOpenTradeDesk()
+                } label: {
+                    Label("去交易台", systemImage: "bolt")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
             if entity.kind == .url {
                 Button {
                     if !MacSystemActions.openUrl(entity.value) {

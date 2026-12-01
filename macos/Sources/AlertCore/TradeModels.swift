@@ -351,6 +351,138 @@ public struct TradeSettings: Codable, Equatable, Sendable {
     public func customChain(id: Int) -> CustomChainProfile? {
         customChains?.first { $0.chainId == id }
     }
+
+    public func chainDisplayName(chainId: Int) -> String {
+        if let known = TradeChain.from(chainId: chainId) { return known.displayName }
+        if let custom = customChain(id: chainId) { return custom.name }
+        return "链 \(chainId)"
+    }
+
+    public func chainNativeSymbol(chainId: Int) -> String {
+        if let known = TradeChain.from(chainId: chainId) { return known.nativeSymbol }
+        if let custom = customChain(id: chainId) { return custom.nativeSymbol }
+        return "原生币"
+    }
+}
+
+public struct PaymentAssetQuickAmountItem: Identifiable, Equatable, Sendable {
+    public let chainId: Int
+    public let chainName: String
+    public let tokenAddress: String
+    public let amounts: [String]
+
+    public var id: String { "\(chainId):\(tokenAddress.lowercased())" }
+
+    public init(chainId: Int, chainName: String, tokenAddress: String, amounts: [String]) {
+        self.chainId = chainId
+        self.chainName = chainName
+        self.tokenAddress = tokenAddress
+        self.amounts = amounts
+    }
+}
+
+public extension TradeSettings {
+    var savedPaymentAssetAmounts: [PaymentAssetQuickAmountItem] {
+        var rows: [PaymentAssetQuickAmountItem] = []
+        for chain in TradeChain.allCases {
+            guard let id = chain.chainId,
+                  let map = chainProfiles[chain.rawValue]?.assetQuickAmounts else { continue }
+            for (addr, amts) in map where !amts.isEmpty {
+                rows.append(PaymentAssetQuickAmountItem(chainId: id, chainName: chain.displayName, tokenAddress: addr, amounts: amts))
+            }
+        }
+        for custom in customChains ?? [] {
+            guard let map = custom.assetQuickAmounts else { continue }
+            for (addr, amts) in map where !amts.isEmpty {
+                rows.append(PaymentAssetQuickAmountItem(chainId: custom.chainId, chainName: custom.name, tokenAddress: addr, amounts: amts))
+            }
+        }
+        return rows.sorted { ($0.chainId, $0.tokenAddress) < ($1.chainId, $1.tokenAddress) }
+    }
+
+    mutating func removePaymentAssetAmounts(chainId: Int, tokenAddress: String) {
+        let key = tokenAddress.lowercased()
+        if let chain = TradeChain.from(chainId: chainId) {
+            var profile = profile(for: chain)
+            profile.assetQuickAmounts?.removeValue(forKey: key)
+            if profile.assetQuickAmounts?.isEmpty == true { profile.assetQuickAmounts = nil }
+            setProfile(profile, for: chain)
+        } else if let idx = customChains?.firstIndex(where: { $0.chainId == chainId }) {
+            customChains?[idx].assetQuickAmounts?.removeValue(forKey: key)
+            if customChains?[idx].assetQuickAmounts?.isEmpty == true {
+                customChains?[idx].assetQuickAmounts = nil
+            }
+        }
+    }
+}
+
+public enum OkxCredentialsStatus: Equatable, Sendable {
+    case ready(path: String)
+    case missing(detail: String)
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    public var label: String {
+        switch self {
+        case .ready: return "OKX 凭据文件就绪"
+        case .missing(let detail): return detail
+        }
+    }
+
+    public static func inspect(file: String?) -> OkxCredentialsStatus {
+        let trimmed = (file ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = trimmed.isEmpty ? "~/projects/tttbot/.env" : trimmed
+        let expanded = (target as NSString).expandingTildeInPath
+        guard FileManager.default.isReadableFile(atPath: expanded),
+              let content = try? String(contentsOfFile: expanded, encoding: .utf8) else {
+            return .missing(detail: "未找到或无法读取凭据文件：\(target)")
+        }
+        let needed = ["OKX_API_KEY", "OKX_SECRET_KEY", "OKX_PASSPHRASE"]
+        var found = Set<String>()
+        for line in content.split(whereSeparator: \.isNewline) {
+            let s = line.trimmingCharacters(in: .whitespaces)
+            let cleaned = s.hasPrefix("export ") ? String(s.dropFirst(7)).trimmingCharacters(in: .whitespaces) : s
+            if let eq = cleaned.firstIndex(of: "=") {
+                let key = String(cleaned[..<eq]).trimmingCharacters(in: .whitespaces)
+                let val = String(cleaned[cleaned.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if needed.contains(key) && !val.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).isEmpty {
+                    found.insert(key)
+                }
+            }
+        }
+        if found.count == needed.count { return .ready(path: expanded) }
+        let lacking = needed.filter { !found.contains($0) }.joined(separator: ", ")
+        return .missing(detail: "缺少字段：\(lacking)")
+    }
+}
+
+public struct QuickPasteParseResult: Equatable, Sendable {
+    public let chain: TradeChain?
+    public let token: String?
+    public let txHash: String?
+    public let suggestedRoute: TradeRouteMode
+
+    public init(chain: TradeChain?, token: String?, txHash: String?, suggestedRoute: TradeRouteMode) {
+        self.chain = chain
+        self.token = token
+        self.txHash = txHash
+        self.suggestedRoute = suggestedRoute
+    }
+}
+
+public enum TradeQuickPasteParser {
+    public static func parse(_ raw: String) -> QuickPasteParseResult {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = AlertTextParser.tradeInputCandidates(from: trimmed)
+        let chain = TradeChain.infer(from: trimmed)
+        let txHash = candidates.preferredTransaction ?? candidates.transactionHashes.first
+        let token = candidates.preferredToken ?? candidates.tokenAddresses.first
+        let route: TradeRouteMode = (txHash != nil) ? .innerCurve : .outerDex
+        return QuickPasteParseResult(chain: chain, token: token, txHash: txHash, suggestedRoute: route)
+    }
 }
 
 public enum VaultDirectoryStatus: Equatable, Sendable {
@@ -537,5 +669,192 @@ public struct TradeHistoryRecord: Equatable, Sendable {
         self.kind = kind
         self.amount = amount
         self.status = status
+    }
+}
+
+public struct PortfolioHolding: Identifiable, Equatable, Sendable {
+    public let chainId: Int
+    public let token: String
+    public let symbol: String
+    public let balance: String?
+    public let balanceRaw: String?
+    public let decimals: Int?
+    public let balanceError: String?
+    public let buyCount: Int
+    public let sellCount: Int
+    public let pendingCount: Int
+    public let lastActivityAt: String
+    public let lastEntry: String
+    public let lastRoute: String
+    public let lastSourceTxHash: String
+
+    public var id: String { "\(chainId):\(token.lowercased())" }
+
+    public var hasPositiveBalance: Bool {
+        guard let raw = balanceRaw, !raw.isEmpty else { return false }
+        return raw.contains(where: { "123456789".contains($0) })
+    }
+
+    public init(
+        chainId: Int,
+        token: String,
+        symbol: String = "",
+        balance: String? = nil,
+        balanceRaw: String? = nil,
+        decimals: Int? = nil,
+        balanceError: String? = nil,
+        buyCount: Int = 0,
+        sellCount: Int = 0,
+        pendingCount: Int = 0,
+        lastActivityAt: String = "",
+        lastEntry: String = "",
+        lastRoute: String = "",
+        lastSourceTxHash: String = ""
+    ) {
+        self.chainId = chainId
+        self.token = token
+        self.symbol = symbol
+        self.balance = balance
+        self.balanceRaw = balanceRaw
+        self.decimals = decimals
+        self.balanceError = balanceError
+        self.buyCount = buyCount
+        self.sellCount = sellCount
+        self.pendingCount = pendingCount
+        self.lastActivityAt = lastActivityAt
+        self.lastEntry = lastEntry
+        self.lastRoute = lastRoute
+        self.lastSourceTxHash = lastSourceTxHash
+    }
+}
+
+public struct PortfolioOrder: Identifiable, Equatable, Sendable {
+    public let chainId: Int
+    public let nonce: Int
+    public let txHash: String
+    public let status: String
+    public let kind: String
+    public let token: String
+    public let amount: String
+    public let entry: String
+    public let createdAt: String
+    public let sourceTxHash: String
+    public let route: String
+    public let replacesTxHash: String
+    public let replacedBy: String
+    public let explorerUrl: String
+    public let assetReceivedStatus: String?
+
+    public var id: String { "\(chainId):\(txHash.lowercased())" }
+    public var isUnresolved: Bool { ["signed", "pending", "broadcast_unknown"].contains(status) }
+    public var canSpeedUpOrCancel: Bool { ["signed", "pending", "broadcast_unknown"].contains(status) && kind != "cancel" }
+
+    public var kindLabel: String {
+        switch kind {
+        case "buy": return "买入"
+        case "sell": return "卖出"
+        case "approval": return "授权"
+        case "cancel": return "取消"
+        default: return kind
+        }
+    }
+
+    public var statusLabel: String {
+        switch status {
+        case "confirmed": return "已确认"
+        case "reverted": return "已回滚"
+        case "pending": return "链上待确认"
+        case "signed": return "已签名未确认"
+        case "broadcast_unknown": return "广播状态未知"
+        case "abandoned": return "已手动解除"
+        case "replaced": return "已被替换"
+        default: return status
+        }
+    }
+
+    public init(
+        chainId: Int,
+        nonce: Int,
+        txHash: String,
+        status: String,
+        kind: String,
+        token: String,
+        amount: String,
+        entry: String = "",
+        createdAt: String = "",
+        sourceTxHash: String = "",
+        route: String = "",
+        replacesTxHash: String = "",
+        replacedBy: String = "",
+        explorerUrl: String = "",
+        assetReceivedStatus: String? = nil
+    ) {
+        self.chainId = chainId
+        self.nonce = nonce
+        self.txHash = txHash
+        self.status = status
+        self.kind = kind
+        self.token = token
+        self.amount = amount
+        self.entry = entry
+        self.createdAt = createdAt
+        self.sourceTxHash = sourceTxHash
+        self.route = route
+        self.replacesTxHash = replacesTxHash
+        self.replacedBy = replacedBy
+        self.explorerUrl = explorerUrl
+        self.assetReceivedStatus = assetReceivedStatus
+    }
+}
+
+public struct BlockedChainEntry: Identifiable, Equatable, Sendable {
+    public let chainId: Int
+    public let txHash: String
+    public let kind: String
+
+    public var id: String { "\(chainId):\(txHash.lowercased())" }
+
+    public init(chainId: Int, txHash: String, kind: String) {
+        self.chainId = chainId
+        self.txHash = txHash
+        self.kind = kind
+    }
+}
+
+public struct TradePortfolioSnapshot: Equatable, Sendable {
+    public let account: String
+    public let holdings: [PortfolioHolding]
+    public let orders: [PortfolioOrder]
+    public let blocked: [BlockedChainEntry]
+    public let error: String?
+
+    public init(
+        account: String = "",
+        holdings: [PortfolioHolding] = [],
+        orders: [PortfolioOrder] = [],
+        blocked: [BlockedChainEntry] = [],
+        error: String? = nil
+    ) {
+        self.account = account
+        self.holdings = holdings
+        self.orders = orders
+        self.blocked = blocked
+        self.error = error
+    }
+}
+
+public struct TxReplacementResult: Equatable, Sendable {
+    public let success: Bool
+    public let status: String
+    public let txHash: String
+    public let explorerUrl: String
+    public let message: String
+
+    public init(success: Bool, status: String, txHash: String = "", explorerUrl: String = "", message: String) {
+        self.success = success
+        self.status = status
+        self.txHash = txHash
+        self.explorerUrl = explorerUrl
+        self.message = message
     }
 }

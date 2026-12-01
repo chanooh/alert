@@ -36,6 +36,18 @@ struct AlertMacApp: App {
                 .keyboardShortcut(",", modifiers: .command)
             }
             CommandMenu("导航") {
+                Button("通知列表") {
+                    appState.activeWorkspace = .alerts
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("交易 / 持仓") {
+                    appState.activeWorkspace = .tradeDesk
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Divider()
+
                 Button("上一条告警") {
                     appState.selectRelative(offset: -1)
                 }

@@ -46,6 +46,13 @@ public struct TradeInputCandidates: Equatable, Sendable {
     public let transactionHashes: [String]
     public let preferredToken: String?
     public let preferredTransaction: String?
+
+    public init(tokenAddresses: [String], transactionHashes: [String], preferredToken: String?, preferredTransaction: String?) {
+        self.tokenAddresses = tokenAddresses
+        self.transactionHashes = transactionHashes
+        self.preferredToken = preferredToken
+        self.preferredTransaction = preferredTransaction
+    }
 }
 
 public enum AlertTextParser {

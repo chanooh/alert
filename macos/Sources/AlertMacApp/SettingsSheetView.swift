@@ -16,6 +16,22 @@ enum SettingsTabSection: String, CaseIterable, Identifiable {
     }
 }
 
+private enum OkxProxyMode: String, CaseIterable, Identifiable {
+    case direct
+    case local10808
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .direct: return "直连"
+        case .local10808: return "本地 10808"
+        case .custom: return "自定义代理"
+        }
+    }
+}
+
 struct SettingsSheetView: View {
     @ObservedObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
@@ -42,6 +58,12 @@ struct SettingsSheetView: View {
     @State private var editingChain: TradeChain = .bsc
     @State private var editingRpcUrl = ""
     @State private var editingAmountsText = ""
+
+    // OKX proxy state
+    @State private var okxProxyMode: OkxProxyMode = .local10808
+    @State private var okxCustomProxy = ""
+
+    // Custom EVM chain state
     @State private var customEditingID: Int?
     @State private var customIDText = ""
     @State private var customName = ""
@@ -50,10 +72,27 @@ struct SettingsSheetView: View {
     @State private var customRPCs = ""
     @State private var customAmounts = ""
     @State private var customError = ""
-    @State private var assetChainID = ""
+
+    // Payment asset quick amounts state
+    @State private var assetSelectedChainID: Int = 56
     @State private var assetAddress = ""
     @State private var assetAmounts = ""
     @State private var assetError = ""
+
+    private var evmBuiltInChains: [TradeChain] {
+        TradeChain.allCases.filter { $0.isEvm && $0 != .custom }
+    }
+
+    private var allSelectableChainChoices: [(id: Int, label: String)] {
+        var rows: [(Int, String)] = evmBuiltInChains.compactMap { c in
+            guard let id = c.chainId else { return nil }
+            return (id, "\(c.displayName) (\(id))")
+        }
+        for custom in tradeDraft.customChains ?? [] {
+            rows.append((custom.chainId, "\(custom.name) (\(custom.chainId))"))
+        }
+        return rows
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -102,8 +141,10 @@ struct SettingsSheetView: View {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("保存并应用") {
-                    guard commitCustomDraft() else { activeTab = .trading; return }
+                    guard commitCustomDraft(allowEmpty: true) else { activeTab = .trading; return }
+                    guard commitAssetDraft(allowEmpty: true) else { activeTab = .trading; return }
                     commitChainDraft(for: editingChain)
+                    syncOkxProxyToDraft()
                     appState.saveSettings(
                         mqttBroker: mqttBroker,
                         mqttUsername: mqttUsername,
@@ -123,7 +164,7 @@ struct SettingsSheetView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 580, height: 640)
+        .frame(width: 620, height: 680)
         .onAppear {
             activeTab = appState.settingsInitialTab
             mqttBroker = appState.config.mqttBroker
@@ -134,9 +175,12 @@ struct SettingsSheetView: View {
             soundEnabled = appState.config.soundEnabled
             tradeDraft = appState.config.trade
             loadChainDraft(for: editingChain)
+            loadOkxProxyFromDraft()
             Task { await appState.refreshNotificationAuth() }
         }
     }
+
+    // MARK: - Connection & Notification Tab
 
     private var connectionSection: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -256,9 +300,11 @@ struct SettingsSheetView: View {
         .padding(20)
     }
 
+    // MARK: - Trading & Wallet Tab
+
     private var tradingSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("交易能力取决于当前接入的交易引擎；点击后由引擎先模拟，模拟成功才可广播。外盘和卖出暂不可用。")
+            Text("支持 EVM 内盘跟买/卖出、历史 ABI 自动推断与 OKX 外盘聚合买卖。所有交易均在本地 Worker 模拟并签名，私钥不出本机。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
 
@@ -266,42 +312,29 @@ struct SettingsSheetView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle("在告警详情页显示「⚡ 快捷交易」卡片", isOn: $tradeDraft.enabled)
 
-                    Picker("钱包来源", selection: $tradeDraft.walletSource) {
-                        ForEach(WalletSourceMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if tradeDraft.walletSource == .walletVault {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("WalletVault 私有目录路径（包含 .unlock.key 与 wallets.enc.json）")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                TextField("~/projects/tttbot/WalletVault/private", text: $tradeDraft.walletVaultDirectory)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12, design: .monospaced))
-                                Button("选择目录…") {
-                                    pickWalletVaultDirectory()
-                                }
-                                .buttonStyle(.bordered)
-                            }
-
-                            let status = VaultDirectoryStatus.inspect(directory: effectiveVaultDirectory)
-                            HStack(spacing: 6) {
-                                Image(systemName: status.isReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                                    .foregroundStyle(status.isReady ? .green : .orange)
-                                    .font(.system(size: 12))
-                                Text(status.label)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(status.isReady ? .green : .orange)
-                            }
-                        }
-                    } else {
-                        Text("独立小额热钱包导入将在后续接入执行引擎时开放，私钥同样采用本地 0600 AES-GCM 加密。")
-                            .font(.system(size: 12))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("WalletVault 私有目录路径（包含 .unlock.key 与 wallets.enc.json）")
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TextField("~/projects/tttbot/WalletVault/private", text: $tradeDraft.walletVaultDirectory)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                            Button("选择目录…") {
+                                pickWalletVaultDirectory()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        let status = VaultDirectoryStatus.inspect(directory: effectiveVaultDirectory)
+                        HStack(spacing: 6) {
+                            Image(systemName: status.isReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(status.isReady ? .green : .orange)
+                                .font(.system(size: 12))
+                            Text(status.label)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(status.isReady ? .green : .orange)
+                        }
                     }
                 }
                 .padding(8)
@@ -309,7 +342,7 @@ struct SettingsSheetView: View {
 
             GroupBox("下单交互与默认策略") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("手动金额买入不弹确认框（先模拟）", isOn: $tradeDraft.oneClickInstantSend)
+                    Toggle("点击快捷金额 / 买入按钮免弹窗极速发送（仍先模拟）", isOn: $tradeDraft.oneClickInstantSend)
                     Toggle("收到结构化交易通知时后台自动预解析", isOn: $tradeDraft.autoPrefetchOnAlert)
 
                     HStack(spacing: 16) {
@@ -328,20 +361,64 @@ struct SettingsSheetView: View {
                 .padding(8)
             }
 
-            GroupBox("外盘 OKX 连接") {
+            GroupBox("外盘 OKX 凭据与网络代理") {
                 VStack(alignment: .leading, spacing: 10) {
-                    LabeledField("凭据文件路径", placeholder: "~/projects/tttbot/.env", text: Binding(
-                        get: { tradeDraft.outerCredentialsFile ?? "" }, set: { tradeDraft.outerCredentialsFile = $0 }))
-                    LabeledField("代理 URL（留空使用 10808；填写 direct 使用直连）", placeholder: "http://127.0.0.1:10808", text: Binding(
-                        get: { tradeDraft.outerProxyURL ?? "" }, set: { tradeDraft.outerProxyURL = $0 }))
-                }.padding(8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("OKX 凭据 .env 文件路径（读取 OKX_API_KEY / OKX_SECRET_KEY / OKX_PASSPHRASE）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TextField("~/projects/tttbot/.env", text: Binding(
+                                get: { tradeDraft.outerCredentialsFile ?? "" },
+                                set: { tradeDraft.outerCredentialsFile = $0 }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+
+                            Button("选择文件…") {
+                                pickOkxCredentialsFile()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        let okxStatus = OkxCredentialsStatus.inspect(file: tradeDraft.outerCredentialsFile)
+                        HStack(spacing: 6) {
+                            Image(systemName: okxStatus.isReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(okxStatus.isReady ? .green : .orange)
+                                .font(.system(size: 11.5))
+                            Text(okxStatus.label)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(okxStatus.isReady ? .green : .orange)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("OKX 请求代理方式")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: $okxProxyMode) {
+                            ForEach(OkxProxyMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: okxProxyMode) { _, _ in syncOkxProxyToDraft() }
+
+                        if okxProxyMode == .custom {
+                            TextField("http://127.0.0.1:7890 或 socks5://...", text: $okxCustomProxy)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .onChange(of: okxCustomProxy) { _, _ in syncOkxProxyToDraft() }
+                        }
+                    }
+                }
+                .padding(8)
             }
 
-            GroupBox("各链 RPC 与快捷金额档位") {
+            GroupBox("内置 EVM 链 RPC 与快捷金额档位") {
                 VStack(alignment: .leading, spacing: 10) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(TradeChain.allCases.filter { $0 != .custom }) { chain in
+                            ForEach(evmBuiltInChains) { chain in
                                 let active = editingChain == chain
                                 Button {
                                     commitChainDraft(for: editingChain)
@@ -364,12 +441,12 @@ struct SettingsSheetView: View {
                     }
 
                     LabeledField(
-                        "\(editingChain.displayName) RPC 地址（多个 HTTPS 地址用逗号分隔）",
+                        "\(editingChain.displayName) RPC 地址（多个 HTTPS 地址用逗号分隔；留空沿用 runtime.json）",
                         placeholder: "https://..., https://...",
                         text: $editingRpcUrl
                     )
                     LabeledField(
-                        "\(editingChain.displayName) 快捷买入档位（按实际付款资产计，逗号分隔）",
+                        "\(editingChain.displayName) 快捷买入档位（\(editingChain.nativeSymbol)，逗号分隔）",
                         placeholder: editingChain.defaultQuickAmounts.joined(separator: ", "),
                         text: $editingAmountsText
                     )
@@ -379,56 +456,161 @@ struct SettingsSheetView: View {
 
             GroupBox("自定义 EVM 链") {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Menu(customEditingID.flatMap { id in tradeDraft.customChain(id: id)?.name } ?? "新增链") {
-                            Button("新增链") {
-                                if commitCustomDraft() { clearCustomDraft() }
-                            }
-                            ForEach(tradeDraft.customChains ?? []) { chain in
-                                Button("\(chain.name) (\(chain.chainId))") {
-                                    if commitCustomDraft() { loadCustomDraft(chain) }
+                    if let customs = tradeDraft.customChains, !customs.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(customs) { chain in
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(chain.name) · Chain ID \(chain.chainId) · \(chain.nativeSymbol)")
+                                            .font(.system(size: 12, weight: .semibold))
+                                        Text("档位：\(chain.quickAmounts.joined(separator: ", "))")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(customEditingID == chain.chainId ? "编辑中" : "编辑") {
+                                        loadCustomDraft(chain)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button(role: .destructive) {
+                                        tradeDraft.customChains?.removeAll { $0.chainId == chain.chainId }
+                                        if customEditingID == chain.chainId { clearCustomDraft() }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .help("删除此自定义链")
                                 }
+                                .padding(8)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                             }
-                        }
-                        Spacer()
-                        if let id = customEditingID {
-                            Button(role: .destructive) {
-                                tradeDraft.customChains?.removeAll { $0.chainId == id }
-                                clearCustomDraft()
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .help("移除此自定义链")
                         }
                     }
+
+                    HStack {
+                        Text(customEditingID == nil ? "新增自定义链" : "编辑 Chain ID \(customEditingID!)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if customEditingID != nil {
+                            Button("取消编辑") { clearCustomDraft() }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 11.5))
+                        }
+                    }
+
                     HStack {
                         LabeledField("Chain ID", placeholder: "正整数", text: $customIDText)
                         LabeledField("名称", placeholder: "链名称", text: $customName)
                         LabeledField("原生币符号", placeholder: "ETH", text: $customSymbol)
+                        LabeledField("精度", placeholder: "18", text: $customDecimals)
+                            .frame(width: 72)
                     }
-                    LabeledField("原生币精度（0–255）", placeholder: "18", text: $customDecimals)
                     LabeledField("RPC 地址（多个 HTTPS 地址用逗号分隔）", placeholder: "https://..., https://...", text: $customRPCs)
-                    LabeledField("快捷买入金额（按实际付款资产计，逗号分隔）", placeholder: "0.01, 0.05, 0.1", text: $customAmounts)
+                    LabeledField("快捷买入金额（逗号分隔）", placeholder: "0.01, 0.05, 0.1", text: $customAmounts)
                     if !customError.isEmpty {
                         Text(customError).font(.system(size: 11.5)).foregroundStyle(.red)
                     }
-                    Button("保存此链到草稿") {
-                        if commitCustomDraft() { clearCustomDraft() }
+                    HStack {
+                        Button(customEditingID == nil ? "添加自定义链" : "更新此链") {
+                            if commitCustomDraft(allowEmpty: false) {
+                                clearCustomDraft()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Text("也可直接填完后点右下角「保存并应用」一并保存")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
-                    .controlSize(.small)
                 }
                 .padding(8)
             }
 
-            GroupBox("付款代币快捷金额") {
+            GroupBox("付款代币专属快捷金额（如 USDC / USDT / USD1）") {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        LabeledField("Chain ID", placeholder: "例如 56", text: $assetChainID)
-                        LabeledField("付款代币合约", placeholder: "0x...", text: $assetAddress)
+                    let saved = tradeDraft.savedPaymentAssetAmounts
+                    if !saved.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(saved) { entry in
+                                HStack(spacing: 8) {
+                                    Text(entry.chainName)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(AlertTextParser.abbreviate(entry.tokenAddress, head: 8, tail: 6))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .help(entry.tokenAddress)
+                                    Text("→  \(entry.amounts.joined(separator: ", "))")
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("编辑") {
+                                        assetSelectedChainID = entry.chainId
+                                        assetAddress = entry.tokenAddress
+                                        assetAmounts = entry.amounts.joined(separator: ", ")
+                                        assetError = ""
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button(role: .destructive) {
+                                        tradeDraft.removePaymentAssetAmounts(chainId: entry.chainId, tokenAddress: entry.tokenAddress)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .help("删除此代币档位")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    } else {
+                        Text("尚未配置任何付款代币专属档位。添加后在对应付款代币交易时将自动切换到专属金额。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                     }
-                    LabeledField("快捷金额（逗号分隔）", placeholder: "10, 50, 100", text: $assetAmounts)
-                    if !assetError.isEmpty { Text(assetError).font(.system(size: 11.5)).foregroundStyle(.red) }
-                    Button("保存此代币档位到草稿") { saveAssetAmounts() }.controlSize(.small)
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("所属链")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Picker("", selection: $assetSelectedChainID) {
+                                ForEach(allSelectableChainChoices, id: \.id) { choice in
+                                    Text(choice.label).tag(choice.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
+                        }
+                        LabeledField("付款代币合约（0x...）", placeholder: "0x...", text: $assetAddress)
+                    }
+                    LabeledField("快捷金额档位（逗号分隔）", placeholder: "10, 50, 100, 200", text: $assetAmounts)
+                    if !assetError.isEmpty {
+                        Text(assetError).font(.system(size: 11.5)).foregroundStyle(.red)
+                    }
+                    HStack {
+                        Button("添加 / 更新代币档位") {
+                            if commitAssetDraft(allowEmpty: false) {
+                                assetAddress = ""
+                                assetAmounts = ""
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Text("填完后也可直接点右下角「保存并应用」一并保存")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(8)
             }
@@ -436,10 +618,37 @@ struct SettingsSheetView: View {
         .padding(20)
     }
 
+    // MARK: - Helpers
+
     private func loadChainDraft(for chain: TradeChain) {
         let profile = tradeDraft.profile(for: chain)
         editingRpcUrl = profile.rpcUrl
         editingAmountsText = profile.quickAmounts.joined(separator: ", ")
+    }
+
+    private func loadOkxProxyFromDraft() {
+        let raw = (tradeDraft.outerProxyURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.lowercased() == "direct" {
+            okxProxyMode = .direct
+            okxCustomProxy = ""
+        } else if raw.isEmpty || raw == "http://127.0.0.1:10808" {
+            okxProxyMode = .local10808
+            okxCustomProxy = ""
+        } else {
+            okxProxyMode = .custom
+            okxCustomProxy = raw
+        }
+    }
+
+    private func syncOkxProxyToDraft() {
+        switch okxProxyMode {
+        case .direct:
+            tradeDraft.outerProxyURL = "direct"
+        case .local10808:
+            tradeDraft.outerProxyURL = ""
+        case .custom:
+            tradeDraft.outerProxyURL = okxCustomProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private var effectiveVaultDirectory: String {
@@ -469,16 +678,16 @@ struct SettingsSheetView: View {
         customError = ""
     }
 
-    private func commitCustomDraft() -> Bool {
+    private func commitCustomDraft(allowEmpty: Bool) -> Bool {
         let fields = [customIDText, customName, customSymbol, customRPCs, customAmounts]
-        if customEditingID == nil && fields.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if allowEmpty && customEditingID == nil && fields.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             customError = ""
             return true
         }
         guard let id = Int(customIDText.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0,
               TradeChain.from(chainId: id) == nil,
               !(tradeDraft.customChains ?? []).contains(where: { $0.chainId == id && $0.chainId != customEditingID }) else {
-            customError = "Chain ID 必须为正整数，且不能与已知链或其他自定义链重复。"
+            customError = "Chain ID 必须为正整数，且不能与内置链或其他自定义链重复。"
             return false
         }
         let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -524,12 +733,20 @@ struct SettingsSheetView: View {
         tradeDraft.setProfile(profile, for: chain)
     }
 
-    private func saveAssetAmounts() {
+    private func commitAssetDraft(allowEmpty: Bool) -> Bool {
         let address = assetAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawAmounts = assetAmounts.trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowEmpty && address.isEmpty && rawAmounts.isEmpty {
+            assetError = ""
+            return true
+        }
         let amounts = assetAmounts.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard let id = Int(assetChainID.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0,
-              address.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil,
-              !amounts.isEmpty, amounts.allSatisfy(TradeAmountInput.isPositiveDecimal) else { assetError = "请填写有效的链 ID、代币合约和正数金额。"; return }
+        guard address.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil,
+              !amounts.isEmpty, amounts.allSatisfy(TradeAmountInput.isPositiveDecimal) else {
+            assetError = "请填写有效的 0x 代币合约地址和逗号分隔的正数金额。"
+            return false
+        }
+        let id = assetSelectedChainID
         if let chain = TradeChain.from(chainId: id) {
             var profile = tradeDraft.profile(for: chain)
             var values = profile.assetQuickAmounts ?? [:]
@@ -540,8 +757,12 @@ struct SettingsSheetView: View {
             var values = tradeDraft.customChains?[index].assetQuickAmounts ?? [:]
             values[address] = amounts
             tradeDraft.customChains?[index].assetQuickAmounts = values
-        } else { assetError = "请先添加此链。"; return }
-        assetError = "已保存到草稿，请点击保存并应用。"
+        } else {
+            assetError = "所选链尚未配置，请先添加该自定义链。"
+            return false
+        }
+        assetError = ""
+        return true
     }
 
     private func pickWalletVaultDirectory() {
@@ -553,6 +774,18 @@ struct SettingsSheetView: View {
         panel.message = "选择包含 .unlock.key 和 wallets.enc.json 的 WalletVault/private 目录"
         if panel.runModal() == .OK, let url = panel.url {
             tradeDraft.walletVaultDirectory = url.path
+        }
+    }
+
+    private func pickOkxCredentialsFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.message = "选择包含 OKX_API_KEY / OKX_SECRET_KEY / OKX_PASSPHRASE 的 .env 文件"
+        if panel.runModal() == .OK, let url = panel.url {
+            tradeDraft.outerCredentialsFile = url.path
         }
     }
 }

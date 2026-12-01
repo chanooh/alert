@@ -28,6 +28,9 @@ public protocol TradeEngine: Sendable {
 
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus?
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord]
+    func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot
+    func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
+    func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
 }
 
 public extension TradeEngine {
@@ -38,6 +41,13 @@ public extension TradeEngine {
     func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String { "报价不可用" }
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
+    func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot { TradePortfolioSnapshot() }
+    func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
+        TxReplacementResult(success: false, status: "unsupported", message: "当前引擎不支持加速")
+    }
+    func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
+        TxReplacementResult(success: false, status: "unsupported", message: "当前引擎不支持取消")
+    }
 }
 
 /// UI-first skeleton implementation that extracts chain, txHash, and token CA

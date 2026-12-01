@@ -291,6 +291,113 @@ public actor LiveTradeEngine: TradeEngine {
         } catch { return [] }
     }
 
+    public func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
+        do {
+            try await ensureInitialized(settings)
+            var params: [String: Any] = [:]
+            if let chainId { params["chainId"] = chainId }
+            let data = try await worker.call(method: "portfolio", params: params, timeout: .seconds(30))
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw TradeProcess.WorkerError.invalidResponse
+            }
+            let account = row["account"] as? String ?? ""
+            let holdingRows = row["holdings"] as? [[String: Any]] ?? []
+            let holdings: [PortfolioHolding] = holdingRows.compactMap { item in
+                guard let cid = item["chainId"] as? Int, let token = item["token"] as? String else { return nil }
+                return PortfolioHolding(
+                    chainId: cid,
+                    token: token,
+                    symbol: item["symbol"] as? String ?? "",
+                    balance: item["balance"] as? String,
+                    balanceRaw: item["balanceRaw"] as? String,
+                    decimals: item["decimals"] as? Int,
+                    balanceError: item["balanceError"] as? String,
+                    buyCount: item["buyCount"] as? Int ?? 0,
+                    sellCount: item["sellCount"] as? Int ?? 0,
+                    pendingCount: item["pendingCount"] as? Int ?? 0,
+                    lastActivityAt: item["lastActivityAt"] as? String ?? "",
+                    lastEntry: item["lastEntry"] as? String ?? "",
+                    lastRoute: item["lastRoute"] as? String ?? "",
+                    lastSourceTxHash: item["lastSourceTxHash"] as? String ?? ""
+                )
+            }
+            let orderRows = row["orders"] as? [[String: Any]] ?? []
+            let orders: [PortfolioOrder] = orderRows.compactMap { item in
+                guard let cid = item["chainId"] as? Int,
+                      let hash = item["txHash"] as? String,
+                      let status = item["status"] as? String,
+                      let kind = item["kind"] as? String else { return nil }
+                let prefix = TradeChain.from(chainId: cid)?.explorerTxPrefix ?? ""
+                let url = prefix.isEmpty ? "" : prefix + hash
+                let receivedStatus = (item["assetReceived"] as? [String: Any])?["status"] as? String
+                return PortfolioOrder(
+                    chainId: cid,
+                    nonce: item["nonce"] as? Int ?? 0,
+                    txHash: hash,
+                    status: status,
+                    kind: kind,
+                    token: item["token"] as? String ?? "",
+                    amount: item["amount"] as? String ?? "",
+                    entry: item["entry"] as? String ?? "",
+                    createdAt: item["createdAt"] as? String ?? "",
+                    sourceTxHash: item["sourceTxHash"] as? String ?? "",
+                    route: item["route"] as? String ?? "",
+                    replacesTxHash: item["replacesTxHash"] as? String ?? "",
+                    replacedBy: item["replacedBy"] as? String ?? "",
+                    explorerUrl: url,
+                    assetReceivedStatus: receivedStatus
+                )
+            }
+            let blockedRows = row["blocked"] as? [[String: Any]] ?? []
+            let blocked: [BlockedChainEntry] = blockedRows.compactMap { item in
+                guard let cid = item["chainId"] as? Int,
+                      let hash = item["txHash"] as? String,
+                      let kind = item["kind"] as? String else { return nil }
+                return BlockedChainEntry(chainId: cid, txHash: hash, kind: kind)
+            }
+            return TradePortfolioSnapshot(account: account, holdings: holdings, orders: orders, blocked: blocked)
+        } catch {
+            return TradePortfolioSnapshot(error: error.localizedDescription)
+        }
+    }
+
+    public func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
+        await replaceTransaction(method: "speedUp", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "加速", settings: settings)
+    }
+
+    public func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
+        await replaceTransaction(method: "cancelTx", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "取消", settings: settings)
+    }
+
+    private func replaceTransaction(method: String, chainId: Int, txHash: String, gasBumpBps: Int, label: String, settings: TradeSettings) async -> TxReplacementResult {
+        do {
+            try await ensureInitialized(settings)
+            let data = try await worker.call(
+                method: method,
+                params: ["chainId": chainId, "txHash": txHash, "gasBumpBps": gasBumpBps],
+                timeout: .seconds(60)
+            )
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let status = row["status"] as? String,
+                  let hash = row["txHash"] as? String else {
+                throw TradeProcess.WorkerError.invalidResponse
+            }
+            let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
+            let url = prefix.isEmpty ? "" : prefix + hash
+            let msg: String
+            switch status {
+            case "confirmed": msg = "\(label)交易已上链确认：\(AlertTextParser.abbreviate(hash, head: 10, tail: 8))"
+            case "pending": msg = "\(label)交易已广播等待打包：\(AlertTextParser.abbreviate(hash, head: 10, tail: 8))"
+            case "replaced": msg = "原交易已先一步上链确认，无需继续\(label)"
+            case "reverted": msg = "\(label)交易已回滚：\(AlertTextParser.abbreviate(hash, head: 10, tail: 8))"
+            default: msg = "\(label)交易已提交（\(status)）：\(AlertTextParser.abbreviate(hash, head: 10, tail: 8))"
+            }
+            return TxReplacementResult(success: status != "reverted", status: status, txHash: hash, explorerUrl: url, message: msg)
+        } catch {
+            return TxReplacementResult(success: false, status: "failed", message: "\(label)失败：\(error.localizedDescription)")
+        }
+    }
+
     private func unavailable(alert: AlertHistoryItem, chain: TradeChain, route: TradeRouteMode, reason: String) -> TradeAnalysisSnapshot {
         TradeAnalysisSnapshot(alertId: alert.id, chain: chain, route: route,
                               sourceTxHash: alert.trade?.txHash ?? "", tokenAddress: alert.trade?.token ?? "",

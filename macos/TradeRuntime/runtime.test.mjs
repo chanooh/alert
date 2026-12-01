@@ -918,3 +918,60 @@ test('separate trading workers cannot use the same journal concurrently', async 
     rmSync(directory, { recursive:true, force:true });
   }
 });
+
+test('portfolio aggregates holdings, live token balances, orders, and blocked chains', async () => {
+  const pool = fixture(), ctx = await setup(pool);
+  try {
+    const a = await ctx.runtime.analyze({ chainId: 777, txHash: H('1'), sampleTxHashes: [H('2')] });
+    const bought = await ctx.runtime.execute({ analysisId: a.analysisId, amount: '1' });
+    assert.equal(bought.status, 'confirmed');
+    const view = await ctx.runtime.portfolio();
+    assert.equal(view.account, account);
+    assert.equal(view.holdings.length, 1);
+    assert.equal(view.holdings[0].token, token);
+    assert.equal(view.holdings[0].buyCount, 1);
+    assert.equal(view.holdings[0].balanceRaw, (10n ** 24n).toString());
+    assert.equal(view.orders.length, 1);
+    assert.equal(view.orders[0].txHash, bought.txHash);
+    assert.equal(view.orders[0].route, 'inner');
+    assert.equal(view.blocked.length, 0);
+  } finally { ctx.cleanup(); }
+});
+
+test('speedUp and cancelTx replace pending transactions using the same nonce and higher gas', async () => {
+  const pool = fixture(), ctx = await setup(pool);
+  try {
+    const a = await ctx.runtime.analyze({ chainId: 777, txHash: H('1'), sampleTxHashes: [H('2')] });
+    pool.outcome = 'pending';
+    const first = await ctx.runtime.execute({ analysisId: a.analysisId, amount: '1' });
+    assert.equal(first.status, 'pending');
+    const firstTx = pool.sends[0];
+
+    pool.outcome = 'confirmed';
+    const sped = await ctx.runtime.speedUp({ chainId: 777, txHash: first.txHash, gasBumpBps: 13000 });
+    assert.equal(sped.status, 'confirmed');
+    assert.equal(sped.nonce, firstTx.nonce);
+    assert.equal(pool.sends[1].nonce, firstTx.nonce);
+    assert.equal(pool.sends[1].data, firstTx.data);
+    assert.ok(pool.sends[1].maxFeePerGas > firstTx.maxFeePerGas);
+
+    const viewAfterSpeed = await ctx.runtime.portfolio();
+    const oldOrder = viewAfterSpeed.orders.find(o => o.txHash === first.txHash);
+    assert.equal(oldOrder.status, 'replaced');
+
+    pool.outcome = 'pending';
+    const second = await ctx.runtime.execute({ analysisId: a.analysisId, amount: '1' });
+    assert.equal(second.status, 'pending');
+    const secondTx = pool.sends[2];
+
+    pool.outcome = 'confirmed';
+    const cancelled = await ctx.runtime.cancelTx({ chainId: 777, txHash: second.txHash, gasBumpBps: 13500 });
+    assert.equal(cancelled.status, 'confirmed');
+    assert.equal(cancelled.kind, 'cancel');
+    assert.equal(pool.sends[3].nonce, secondTx.nonce);
+    assert.equal(pool.sends[3].to.toLowerCase(), account);
+    assert.equal(pool.sends[3].value, 0n);
+    assert.equal(pool.sends[3].data, '0x');
+    assert.ok(pool.sends[3].maxFeePerGas > secondTx.maxFeePerGas);
+  } finally { ctx.cleanup(); }
+});

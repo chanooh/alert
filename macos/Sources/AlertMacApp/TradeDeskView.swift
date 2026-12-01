@@ -1,0 +1,750 @@
+import AlertCore
+import SwiftUI
+
+private enum PortfolioSubTab: String, CaseIterable, Identifiable {
+    case holdings
+    case orders
+
+    var id: String { rawValue }
+}
+
+private enum OrderStatusFilter: String, CaseIterable, Identifiable {
+    case all
+    case pending
+    case confirmed
+    case issue
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "全部"
+        case .pending: return "待处理"
+        case .confirmed: return "已确认"
+        case .issue: return "异常/已替换"
+        }
+    }
+}
+
+struct TradeDeskView: View {
+    @ObservedObject var appState: AppState
+
+    @State private var subTab: PortfolioSubTab = .holdings
+    @State private var orderFilter: OrderStatusFilter = .all
+    @State private var onlyPositiveHoldings = false
+    @State private var chainFilterId: Int? = nil
+    @State private var busyTxHash: String?
+    @State private var inspectionTarget: (chainId: Int, txHash: String, result: UnresolvedInspection)?
+    @State private var pendingCancelTarget: PortfolioOrder?
+
+    private var filteredHoldings: [PortfolioHolding] {
+        appState.portfolio.holdings.filter { item in
+            if let cid = chainFilterId, item.chainId != cid { return false }
+            if onlyPositiveHoldings && !item.hasPositiveBalance { return false }
+            return true
+        }
+    }
+
+    private var filteredOrders: [PortfolioOrder] {
+        appState.portfolio.orders.filter { order in
+            if let cid = chainFilterId, order.chainId != cid { return false }
+            switch orderFilter {
+            case .all: return true
+            case .pending: return order.isUnresolved
+            case .confirmed: return order.status == "confirmed"
+            case .issue: return ["reverted", "abandoned", "replaced"].contains(order.status)
+            }
+        }
+    }
+
+    private var availableChainIds: [Int] {
+        let ids = Set(appState.portfolio.holdings.map(\.chainId) + appState.portfolio.orders.map(\.chainId))
+        return ids.sorted()
+    }
+
+    var body: some View {
+        HSplitView {
+            // Left: Quick Trade Desk
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !appState.portfolio.blocked.isEmpty {
+                        blockedBanner
+                    }
+
+                    QuickTradeCardView(appState: appState, standaloneSeed: appState.tradeDeskSeed)
+
+                    if let error = appState.portfolio.error, !error.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text("持仓同步提示：\(error)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("重试") {
+                                Task { await appState.refreshPortfolio() }
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                .padding(18)
+            }
+            .frame(minWidth: 440, idealWidth: 520, maxWidth: .infinity)
+
+            // Right: Holdings & Orders
+            VStack(spacing: 0) {
+                portfolioHeader
+                Divider()
+                if subTab == .holdings {
+                    holdingsListView
+                } else {
+                    ordersListView
+                }
+            }
+            .frame(minWidth: 400, idealWidth: 500, maxWidth: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .onAppear {
+            Task { await appState.refreshPortfolio() }
+        }
+        .alert(
+            "确认取消此待确认交易？",
+            isPresented: Binding(
+                get: { pendingCancelTarget != nil },
+                set: { if !$0 { pendingCancelTarget = nil } }
+            )
+        ) {
+            Button("返回", role: .cancel) { pendingCancelTarget = nil }
+            Button("提 Gas 取消", role: .destructive) {
+                if let target = pendingCancelTarget {
+                    pendingCancelTarget = nil
+                    runCancel(chainId: target.chainId, txHash: target.txHash)
+                }
+            }
+        } message: {
+            if let target = pendingCancelTarget {
+                Text("将使用相同 Nonce (#\(target.nonce)) 向主钱包发送 0 值自转交易，并提高至少 35% Gas 费以尝试覆盖原交易 \(AlertTextParser.abbreviate(target.txHash, head: 10, tail: 8))。")
+            }
+        }
+        .alert(
+            inspectionTarget?.result.canRelease == true ? "确认解除本地阻塞？" : "未决交易核查结果",
+            isPresented: Binding(
+                get: { inspectionTarget != nil },
+                set: { if !$0 { inspectionTarget = nil } }
+            )
+        ) {
+            if let target = inspectionTarget, target.result.canRelease {
+                Button("取消", role: .cancel) { inspectionTarget = nil }
+                Button("确认解除阻塞", role: .destructive) {
+                    inspectionTarget = nil
+                    Task {
+                        let msg = await appState.releaseUnresolved(chainId: target.chainId, hash: target.txHash)
+                        appState.showToast(msg)
+                        await appState.refreshPortfolio()
+                    }
+                }
+            } else {
+                Button("知道了", role: .cancel) { inspectionTarget = nil }
+            }
+        } message: {
+            if let target = inspectionTarget {
+                Text("\(target.result.summary)\n\n" + (target.result.canRelease
+                    ? "节点查不到不代表原交易永久失效，原交易仍可能稍后上链与新交易竞争同一个 nonce。确认后仅解除本地阻塞，不会取消原交易。"
+                    : "建议先点击「查回执」或使用「提 Gas 加速 / 取消」。"))
+            }
+        }
+    }
+
+    // MARK: - Blocked Banner
+
+    private var blockedBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(.red)
+                Text("当前有 \(appState.portfolio.blocked.count) 条链存在未决交易阻塞")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(.red)
+                Spacer()
+            }
+            ForEach(appState.portfolio.blocked) { item in
+                HStack(spacing: 8) {
+                    Text(appState.config.trade.chainDisplayName(chainId: item.chainId))
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.red)
+                    Text(AlertTextParser.abbreviate(item.txHash, head: 10, tail: 8))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("查回执") {
+                        runRefreshReceipt(chainId: item.chainId, txHash: item.txHash)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                    .disabled(busyTxHash == item.txHash)
+
+                    Button("加速") {
+                        runSpeedUp(chainId: item.chainId, txHash: item.txHash)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                    .disabled(busyTxHash == item.txHash)
+
+                    Button("核查/解除") {
+                        runInspectUnresolved(chainId: item.chainId, txHash: item.txHash)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(busyTxHash == item.txHash)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.red.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Portfolio Header
+
+    private var portfolioHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Picker("", selection: $subTab) {
+                    Text("持仓代币 (\(appState.portfolio.holdings.count))").tag(PortfolioSubTab.holdings)
+                    Text("最近订单 (\(appState.portfolio.orders.count))").tag(PortfolioSubTab.orders)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+
+                Spacer()
+
+                if !appState.portfolio.account.isEmpty {
+                    Button {
+                        MacSystemActions.copyToPasteboard(appState.portfolio.account)
+                        appState.showToast("已复制主钱包地址")
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "wallet.pass")
+                                .font(.system(size: 10.5))
+                            Text(AlertTextParser.abbreviate(appState.portfolio.account, head: 6, tail: 4))
+                                .font(.system(size: 11, design: .monospaced))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(appState.portfolio.account)
+                }
+
+                Button {
+                    Task { await appState.refreshPortfolio() }
+                } label: {
+                    if appState.isLoadingPortfolio {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(appState.isLoadingPortfolio)
+            }
+
+            HStack(spacing: 8) {
+                if !availableChainIds.isEmpty {
+                    Menu {
+                        Button {
+                            chainFilterId = nil
+                        } label: {
+                            HStack {
+                                Text("全部链")
+                                if chainFilterId == nil { Image(systemName: "checkmark") }
+                            }
+                        }
+                        Divider()
+                        ForEach(availableChainIds, id: \.self) { cid in
+                            Button {
+                                chainFilterId = cid
+                            } label: {
+                                HStack {
+                                    Text(appState.config.trade.chainDisplayName(chainId: cid))
+                                    if chainFilterId == cid { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 11))
+                            Text(chainFilterId.map { appState.config.trade.chainDisplayName(chainId: $0) } ?? "全部链")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                if subTab == .holdings {
+                    Toggle("仅看有余额", isOn: $onlyPositiveHoldings)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(OrderStatusFilter.allCases) { f in
+                                let active = orderFilter == f
+                                Button {
+                                    orderFilter = f
+                                } label: {
+                                    Text(f.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
+                                        .foregroundStyle(active ? Color.accentColor : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - Holdings List
+
+    private var holdingsListView: some View {
+        Group {
+            if filteredHoldings.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text(appState.portfolio.holdings.isEmpty ? "暂无交易持仓记录" : "当前筛选下无持仓")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("在左侧粘贴任意 CA 或 TxHash 下单后，这里会自动汇总已买代币与链上实时余额。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredHoldings) { holding in
+                            HoldingRowCard(
+                                holding: holding,
+                                chainName: appState.config.trade.chainDisplayName(chainId: holding.chainId),
+                                onCopyToken: {
+                                    MacSystemActions.copyToPasteboard(holding.token)
+                                    appState.showToast("已复制代币 CA")
+                                },
+                                onSellOuter: {
+                                    appState.openTradeDesk(chainId: holding.chainId, route: .outerDex, side: .sell, token: holding.token)
+                                },
+                                onSellInner: holding.lastSourceTxHash.isEmpty ? nil : {
+                                    appState.openTradeDesk(chainId: holding.chainId, route: .innerCurve, side: .sell, token: holding.token, txHash: holding.lastSourceTxHash)
+                                },
+                                onBuyMore: {
+                                    let route: TradeRouteMode = holding.lastRoute == "inner" && !holding.lastSourceTxHash.isEmpty ? .innerCurve : .outerDex
+                                    appState.openTradeDesk(chainId: holding.chainId, route: route, side: .buy, token: holding.token, txHash: holding.lastSourceTxHash)
+                                }
+                            )
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+    }
+
+    // MARK: - Orders List
+
+    private var ordersListView: some View {
+        Group {
+            if filteredOrders.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text("暂无匹配的交易记录")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("所有本地广播的买入、卖出、授权与取消记录都会按时间倒序汇总在这里。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredOrders) { order in
+                            OrderRowCard(
+                                order: order,
+                                chainName: appState.config.trade.chainDisplayName(chainId: order.chainId),
+                                isBusy: busyTxHash == order.txHash,
+                                onRefreshReceipt: {
+                                    runRefreshReceipt(chainId: order.chainId, txHash: order.txHash)
+                                },
+                                onSpeedUp: {
+                                    runSpeedUp(chainId: order.chainId, txHash: order.txHash)
+                                },
+                                onCancel: {
+                                    pendingCancelTarget = order
+                                },
+                                onInspectUnresolved: {
+                                    runInspectUnresolved(chainId: order.chainId, txHash: order.txHash)
+                                },
+                                onOpenInDesk: order.token.isEmpty ? nil : {
+                                    appState.openTradeDesk(chainId: order.chainId, route: .outerDex, side: .sell, token: order.token)
+                                },
+                                onCopyHash: {
+                                    MacSystemActions.copyToPasteboard(order.txHash)
+                                    appState.showToast("已复制 TxHash")
+                                }
+                            )
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func runRefreshReceipt(chainId: Int, txHash: String) {
+        busyTxHash = txHash
+        Task {
+            let result = await appState.tradeStatus(chainId: chainId, txHash: txHash, settings: appState.config.trade)
+            await appState.refreshPortfolio()
+            busyTxHash = nil
+            if let result {
+                switch result {
+                case .confirmed: appState.showToast("交易已上链确认")
+                case .submitted: appState.showToast("交易仍在内存池等待打包")
+                case .failed(let reason): appState.showToast(reason)
+                default: appState.showToast("回执状态已刷新")
+                }
+            } else {
+                appState.showToast("状态已同步")
+            }
+        }
+    }
+
+    private func runSpeedUp(chainId: Int, txHash: String) {
+        busyTxHash = txHash
+        Task {
+            _ = await appState.speedUpTransaction(chainId: chainId, txHash: txHash, gasBumpBps: 13000)
+            busyTxHash = nil
+        }
+    }
+
+    private func runCancel(chainId: Int, txHash: String) {
+        busyTxHash = txHash
+        Task {
+            _ = await appState.cancelTransaction(chainId: chainId, txHash: txHash, gasBumpBps: 13500)
+            busyTxHash = nil
+        }
+    }
+
+    private func runInspectUnresolved(chainId: Int, txHash: String) {
+        busyTxHash = txHash
+        Task {
+            let inspection = await appState.inspectUnresolved(chainId: chainId, hash: txHash)
+            busyTxHash = nil
+            inspectionTarget = (chainId: chainId, txHash: txHash, result: inspection)
+        }
+    }
+}
+
+private struct HoldingRowCard: View {
+    let holding: PortfolioHolding
+    let chainName: String
+    let onCopyToken: () -> Void
+    let onSellOuter: () -> Void
+    let onSellInner: (() -> Void)?
+    let onBuyMore: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(holding.symbol.isEmpty ? AlertTextParser.abbreviate(holding.token, head: 6, tail: 4) : holding.symbol)
+                            .font(.system(size: 14, weight: .bold))
+                        Text(chainName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                        if holding.pendingCount > 0 {
+                            Text("\(holding.pendingCount) 待确认")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    Button(action: onCopyToken) {
+                        HStack(spacing: 4) {
+                            Text(AlertTextParser.abbreviate(holding.token, head: 10, tail: 8))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help(holding.token)
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let balance = holding.balance {
+                        Text(formatBalance(balance))
+                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(holding.hasPositiveBalance ? Color(red: 0.16, green: 0.72, blue: 0.38) : .secondary)
+                    } else {
+                        Text(holding.balanceError == "CHAIN_NOT_CONFIGURED" ? "链未配置 RPC" : "余额查询失败")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("买 \(holding.buyCount) · 卖 \(holding.sellCount)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    onSellOuter()
+                } label: {
+                    Label("外盘卖出", systemImage: "arrow.down.right.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.90, green: 0.36, blue: 0.22))
+                .controlSize(.small)
+
+                if let onSellInner {
+                    Button {
+                        onSellInner()
+                    } label: {
+                        Text("内盘卖出")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Button {
+                    onBuyMore()
+                } label: {
+                    Text("加仓买入")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                if !holding.lastActivityAt.isEmpty {
+                    Text(shortIsoTime(holding.lastActivityAt))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(holding.hasPositiveBalance ? Color.green.opacity(0.24) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private func formatBalance(_ raw: String) -> String {
+        guard let dot = raw.firstIndex(of: ".") else { return raw }
+        let fracEnd = raw.index(dot, offsetBy: min(7, raw.distance(from: dot, to: raw.endIndex)))
+        return String(raw[..<fracEnd])
+    }
+}
+
+private struct OrderRowCard: View {
+    let order: PortfolioOrder
+    let chainName: String
+    let isBusy: Bool
+    let onRefreshReceipt: () -> Void
+    let onSpeedUp: () -> Void
+    let onCancel: () -> Void
+    let onInspectUnresolved: () -> Void
+    let onOpenInDesk: (() -> Void)?
+    let onCopyHash: () -> Void
+
+    private var statusColor: Color {
+        switch order.status {
+        case "confirmed": return Color(red: 0.16, green: 0.72, blue: 0.38)
+        case "pending": return .orange
+        case "signed", "broadcast_unknown", "reverted": return .red
+        default: return .secondary
+        }
+    }
+
+    private var kindColor: Color {
+        switch order.kind {
+        case "buy": return Color(red: 0.14, green: 0.68, blue: 0.38)
+        case "sell": return Color(red: 0.90, green: 0.36, blue: 0.22)
+        case "approval": return .blue
+        case "cancel": return .purple
+        default: return .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(order.kindLabel)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(kindColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(kindColor.opacity(0.14), in: Capsule())
+
+                Text(order.statusLabel)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(statusColor.opacity(0.14), in: Capsule())
+
+                Text("\(chainName) · #\(order.nonce)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if !order.createdAt.isEmpty {
+                    Text(shortIsoTime(order.createdAt))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 10) {
+                if !order.amount.isEmpty && order.kind != "cancel" {
+                    Text("数量 \(order.amount)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                }
+                if !order.token.isEmpty {
+                    Text("CA \(AlertTextParser.abbreviate(order.token, head: 8, tail: 6))")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: onCopyHash) {
+                    HStack(spacing: 3) {
+                        Text(AlertTextParser.abbreviate(order.txHash, head: 8, tail: 6))
+                            .font(.system(size: 11, design: .monospaced))
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 9))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(order.txHash)
+            }
+
+            HStack(spacing: 6) {
+                Button("查回执", action: onRefreshReceipt)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(isBusy)
+
+                if order.canSpeedUpOrCancel {
+                    Button("提 Gas 加速", action: onSpeedUp)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(isBusy)
+
+                    Button("取消交易", action: onCancel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .tint(.red)
+                        .disabled(isBusy)
+                }
+
+                if order.isUnresolved {
+                    Button("解除阻塞", action: onInspectUnresolved)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .tint(.orange)
+                        .disabled(isBusy)
+                }
+
+                if let onOpenInDesk, order.status == "confirmed", order.kind == "buy" {
+                    Button("去卖出", action: onOpenInDesk)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+
+                Spacer()
+
+                if !order.explorerUrl.isEmpty {
+                    Button {
+                        _ = MacSystemActions.openUrl(order.explorerUrl)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("在区块浏览器中查看")
+                }
+            }
+        }
+        .padding(11)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(order.isUnresolved ? Color.orange.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+private func shortIsoTime(_ iso: String) -> String {
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+    guard let date else { return String(iso.prefix(16)) }
+    let fmt = DateFormatter()
+    fmt.dateFormat = "MM-dd HH:mm:ss"
+    return fmt.string(from: date)
+}
