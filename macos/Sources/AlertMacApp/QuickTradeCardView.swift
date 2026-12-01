@@ -481,7 +481,7 @@ struct QuickTradeCardView: View {
                 }
             }
 
-            Text("自动模式比较原生 V2/V3 与 OKX 的预计输出量，未折算 Gas。税币实际到手量可能低于报价，V3 通常不支持转账税。")
+            Text("自动模式比较原生 DEX 与 OKX 的预计输出量，未折算 Gas。Base 包含 Aerodrome V2；税币实际到手量可能低于报价，V3 通常不支持转账税。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }

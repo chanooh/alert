@@ -273,7 +273,7 @@ public struct NativeDexCatalogEntry: Identifiable, Equatable, Sendable {
 
     public static let defaults: [NativeDexCatalogEntry] = [
         NativeDexCatalogEntry(chainId: 56, chainName: "BSC", venues: "PancakeSwap V2 / V3", bridgeTokens: "WBNB · USDT"),
-        NativeDexCatalogEntry(chainId: 8453, chainName: "Base", venues: "Uniswap V2 / V3", bridgeTokens: "WETH · USDC"),
+        NativeDexCatalogEntry(chainId: 8453, chainName: "Base", venues: "Uniswap V2 / V3 · Aerodrome V2", bridgeTokens: "WETH · USDC"),
         NativeDexCatalogEntry(chainId: 1, chainName: "Ethereum", venues: "Uniswap V2 / V3", bridgeTokens: "WETH · USDC"),
         NativeDexCatalogEntry(chainId: 42161, chainName: "Arbitrum", venues: "Uniswap V2 / V3", bridgeTokens: "WETH · USDC")
     ]

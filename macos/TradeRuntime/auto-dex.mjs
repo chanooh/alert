@@ -21,7 +21,7 @@ export class AutoDexClient {
         return {...await this.okx.swap(params),provider:'okx',spender:chains.okx.dexTokenApproveAddress};
       }
       if(!chains.native) throw new RuntimeError('DEX_UNAVAILABLE','Native route unavailable');
-      const trade=await this.native.swap({...params,preferredProvider:kind==='nativeV2'||kind==='nativeV3'?kind:undefined});
+      const trade=await this.native.swap({...params,preferredProvider:kind==='native'?undefined:kind});
       return {...trade,spender:trade.to};
     };
     if(params.preferredProvider) return quote(params.preferredProvider);

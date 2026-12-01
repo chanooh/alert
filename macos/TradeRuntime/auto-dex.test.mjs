@@ -24,3 +24,9 @@ test('auto route falls back when a source is unavailable',async()=>{
   await assert.rejects(client.swap({chainId:56,preferredProvider:'okx'}),{code:'DEX_UNAVAILABLE'});
   assert.throws(()=>new AutoDexClient({native:{},okx:{},toleranceBps:10001}),{code:'INVALID_ARGUMENT'});
 });
+test('auto keeps Aerodrome selected during post-approval re-quote',async()=>{
+  const {client,native}=setup();let preferred;
+  native.swap=async p=>{preferred=p.preferredProvider;return {output:'2000',to:nativeRouter,provider:'aerodrome'}};
+  await client.chain(8453);assert.equal((await client.swap({chainId:8453})).provider,'aerodrome');
+  await client.swap({chainId:8453,preferredProvider:'aerodrome'});assert.equal(preferred,'aerodrome');
+});

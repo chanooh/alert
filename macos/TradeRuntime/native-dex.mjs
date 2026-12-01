@@ -1,9 +1,10 @@
 import { NativeV2Client } from './native-v2.mjs';
 import { NativeV3Client } from './native-v3.mjs';
+import { AerodromeClient } from './aerodrome.mjs';
 import { RuntimeError } from './rpc.mjs';
 
 export class NativeDexClient {
-  constructor({pool}) { this.clients={nativeV2:new NativeV2Client({pool}),nativeV3:new NativeV3Client({pool})}; }
+  constructor({pool}) { this.clients={nativeV2:new NativeV2Client({pool}),nativeV3:new NativeV3Client({pool}),aerodrome:new AerodromeClient({pool})}; }
   async chain(chainId) { return this.clients.nativeV2.chain(chainId); }
   async swap(params) {
     if(params.preferredProvider) {
