@@ -422,7 +422,7 @@ struct SettingsSheetView: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("V2 支持费币交易方法和最多一跳中转")
+                            Text("V2/V3 支持最多一跳中转；V3 通常不支持转账税")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }

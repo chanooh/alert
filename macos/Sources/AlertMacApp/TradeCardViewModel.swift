@@ -256,16 +256,16 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var outerQuoteCandidates: [OuterQuoteCandidate] {
-        let nativeVenue = "原生 V2 · ETH / BSC / Base / Arbitrum"
+        let nativeVenue = "原生 V2/V3 · ETH / BSC / Base / Arbitrum"
         let nativeReady = outerProvider == .nativeDex && snapshot?.canExecute == true && routeMode == .outerDex
         var rows: [OuterQuoteCandidate] = [
             OuterQuoteCandidate(
                 id: "native",
                 provider: .nativeDex,
                 venueLabel: nativeVenue,
-                outputDisplay: outerProvider == .nativeDex ? quoteDisplay : "切换原生 V2 查看报价",
+                outputDisplay: outerProvider == .nativeDex ? quoteDisplay : "切换原生 DEX 查看报价",
                 feeTag: "链上直连",
-                statusText: nativeReady ? "V2 可用" : "V2",
+                statusText: nativeReady ? "V2/V3 可用" : "V2/V3",
                 isAvailable: nativeReady
             )
         ]

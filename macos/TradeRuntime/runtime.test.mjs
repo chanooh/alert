@@ -378,7 +378,7 @@ test('native V2 execution uses the selected router and exact token approval', as
   try {
     await ctx.runtime.init({chains:[{chainId:56,rpcUrls:['https://mock.invalid']}],stateDirectory:ctx.directory,receiptTimeoutMs:0,approvalTimeoutMs:0});
     const a=await ctx.runtime.outerAnalyze({chainId:56,token,provider:'nativeDex'});
-    assert.equal(a.protocol,'链上原生 V2');
+    assert.equal(a.protocol,'链上原生 V2/V3');
     const buy=await ctx.runtime.execute({analysisId:a.analysisId,side:'buy',amount:'0.01'});
     assert.equal(buy.status,'confirmed'); assert.equal(pool.sends[0].to.toLowerCase(),router);
     assert.equal(pool.sends[0].value,10n**16n);
