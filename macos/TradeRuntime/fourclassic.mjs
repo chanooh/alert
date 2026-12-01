@@ -1,5 +1,6 @@
 import { Interface, getAddress } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
+import { minimumAfterSlippage } from './units.mjs';
 
 export const HELPER='0xf251f83e40a78868fcfa3fa4599dad6494e46034';
 export const MANAGERS={1:'0xec4549cadce5da21df6e6422d448034b5233bfbc',2:'0x5c952063c7fc8610ffdb798152d69f0b9550762b'};
@@ -39,7 +40,7 @@ export async function fourBuy(pool,plan,units,slippageBps) {
   const expectedQuote=plan.payment.kind==='native'?'0x0000000000000000000000000000000000000000':plan.payment.token;
   if(norm(info.tokenManager)!==plan.to || norm(info.quote)!==expectedQuote || info.estimatedAmount<=0n ||
     (plan.payment.kind==='native' && info.amountMsgValue>units) || (plan.payment.kind==='erc20' && (info.amountApproval>units || info.amountMsgValue!==0n))) throw new RuntimeError('QUOTE_UNAVAILABLE','Four.meme quote changed or exceeds budget');
-  const minimum=info.estimatedAmount*BigInt(10000-slippageBps)/10000n;
+  const minimum=minimumAfterSlippage(info.estimatedAmount,slippageBps);
   const fn=plan.version===1?'purchaseTokenAMAP':'buyTokenAMAP';
   return {to:plan.to,value:info.amountMsgValue,data:managers.encodeFunctionData(fn,[plan.token,info.amountFunds,minimum])};
 }

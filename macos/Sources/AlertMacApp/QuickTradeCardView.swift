@@ -685,10 +685,7 @@ struct QuickTradeCardView: View {
     }
 
     private var validAmount: Bool {
-        let text = trimmedAmount
-        guard text.range(of: "^[0-9]+(\\.[0-9]+)?$", options: .regularExpression) != nil,
-              let amount = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) else { return false }
-        return amount > 0
+        TradeAmountInput.isPositiveDecimal(trimmedAmount)
     }
 
     private var canStartAnalysis: Bool {

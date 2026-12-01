@@ -165,6 +165,23 @@ final class AlertCoreTests: XCTestCase {
         XCTAssertFalse(active.isEffectivelySilent(nowMillis: now + 30 * 60_000 + 1))
     }
 
+    func testCustomChainNativeDecimalsRemainBackwardCompatible() throws {
+        let old = Data(#"{"chainId":12345,"name":"Example","nativeSymbol":"ETH","rpcUrl":"https://example.test","quickAmounts":["0.1"]}"#.utf8)
+        let decoded = try JSONDecoder().decode(CustomChainProfile.self, from: old)
+        XCTAssertNil(decoded.nativeDecimals)
+        let custom = CustomChainProfile(chainId: 12345, name: "Example", nativeSymbol: "ETH", rpcUrl: "https://example.test", quickAmounts: ["0.1"], nativeDecimals: 6)
+        let roundTrip = try JSONDecoder().decode(CustomChainProfile.self, from: JSONEncoder().encode(custom))
+        XCTAssertEqual(roundTrip.nativeDecimals, 6)
+    }
+
+    func testAmountValidationDoesNotRoundTinyDecimals() {
+        XCTAssertTrue(TradeAmountInput.isPositiveDecimal("0." + String(repeating: "0", count: 254) + "1"))
+        XCTAssertTrue(TradeAmountInput.isPositiveDecimal("200.123456"))
+        for bad in ["0", "0.000", "-1", ".1", "1.", "1e-8", "1,5", ""] {
+            XCTAssertFalse(TradeAmountInput.isPositiveDecimal(bad), bad)
+        }
+    }
+
     func testTradeChainInferenceAndStubAnalysis() async {
         let tx = "0x" + String(repeating: "1234abcd", count: 8)
         let ca = "0x" + String(repeating: "deadbeef", count: 5)

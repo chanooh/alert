@@ -217,6 +217,13 @@ public enum GasPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum TradeAmountInput {
+    public static func isPositiveDecimal(_ text: String) -> Bool {
+        text.range(of: "^[0-9]+(\\.[0-9]+)?$", options: .regularExpression) != nil &&
+        text.contains(where: { "123456789".contains($0) })
+    }
+}
+
 public struct ChainTradeProfile: Codable, Equatable, Sendable {
     public var rpcUrl: String
     public var quickAmounts: [String]
@@ -239,16 +246,18 @@ public struct CustomChainProfile: Codable, Equatable, Identifiable, Sendable {
     public let chainId: Int
     public var name: String
     public var nativeSymbol: String
+    public var nativeDecimals: Int?
     public var rpcUrl: String
     public var quickAmounts: [String]
     public var assetQuickAmounts: [String: [String]]?
 
     public var id: Int { chainId }
 
-    public init(chainId: Int, name: String, nativeSymbol: String, rpcUrl: String, quickAmounts: [String], assetQuickAmounts: [String: [String]]? = nil) {
+    public init(chainId: Int, name: String, nativeSymbol: String, rpcUrl: String, quickAmounts: [String], assetQuickAmounts: [String: [String]]? = nil, nativeDecimals: Int? = nil) {
         self.chainId = chainId
         self.name = name
         self.nativeSymbol = nativeSymbol
+        self.nativeDecimals = nativeDecimals
         self.rpcUrl = rpcUrl
         self.quickAmounts = quickAmounts
         self.assetQuickAmounts = assetQuickAmounts

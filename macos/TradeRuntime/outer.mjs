@@ -70,7 +70,7 @@ export class OuterDexClient {
     this.chainCache.set(chainId, {promise, expires:Date.now()+60000});
     try { return await promise; } catch (error) { if (this.chainCache.get(chainId)?.promise === promise) this.chainCache.delete(chainId); throw error; }
   }
-  async swap({ chainId, from, to, amount, wallet, slippageBps }) {
+  async swap({ chainId, from, to, amount, wallet, slippageBps, expectedInputDecimals, expectedOutputDecimals }) {
     const [row] = await this.request('/api/v6/dex/aggregator/swap', { chainIndex:chainId, fromTokenAddress:from,
       toTokenAddress:to, amount:amount.toString(), userWalletAddress:wallet, slippagePercent:(slippageBps / 100).toString(), swapMode:'exactIn' });
     const route=row?.routerResult, tx=row?.tx;
@@ -79,8 +79,11 @@ export class OuterDexClient {
           norm(route.toToken.tokenContractAddress) !== norm(to) || BigInt(route.fromTokenAmount) !== amount || norm(tx.from) !== norm(wallet) ||
           BigInt(tx.value || 0) !== (norm(from) === NATIVE ? amount : 0n) || !/^0x[\da-f]{8,}$/i.test(tx.data) || !Array.isArray(route.dexRouterList) || !route.dexRouterList.length ||
           BigInt(route.toTokenAmount) <= 0n || Number(tx.slippagePercent) !== slippageBps / 100 ||
+          (expectedInputDecimals != null && route.fromToken.decimal != null && Number(route.fromToken.decimal)!==expectedInputDecimals) ||
+          (expectedOutputDecimals != null && Number(route.toToken.decimal)!==expectedOutputDecimals) ||
           String(route.swapMode ?? 'exactIn').toLowerCase() !== 'exactin' ||
-          BigInt(tx.minReceiveAmount) < BigInt(route.toTokenAmount) * BigInt(10000-slippageBps) / 10000n) throw Error('mismatch');
+          (slippageBps<10000 && BigInt(tx.minReceiveAmount)===0n) ||
+          BigInt(tx.minReceiveAmount) < BigInt(route.toTokenAmount)*BigInt(10000-slippageBps)/10000n) throw Error('mismatch');
       return { to:norm(tx.to), value:BigInt(tx.value || 0), data:tx.data, output:route.toTokenAmount,
         minOutput:String(tx.minReceiveAmount), outputDecimals:Number(route.toToken.decimal), outputSymbol:String(route.toToken.tokenSymbol ?? '').slice(0,32),
         priceImpact:String(route.priceImpactPercent ?? ''), dexes:route.dexRouterList.map(x=>x.dexProtocol?.dexName).filter(x=>typeof x==='string').slice(0,6) };

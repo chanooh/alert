@@ -13,6 +13,7 @@ import { OuterDexClient, NATIVE } from './outer.mjs';
 import { HELPER, MANAGERS, helper, managers, fourPlan, fourBuy, fourSell } from './fourclassic.mjs';
 import { PORTALS, flap, flapPlan, flapSwap } from './flap.mjs';
 import { decodeCatalog } from './signature-catalog.mjs';
+import { parseUnitsExact, formatUnitsExact, minimumAfterSlippage } from './units.mjs';
 const store = new URL('./WalletVault/store.mjs', import.meta.url);
 const { initialize, writeVault } = await import(existsSync(store) ? store.href : '/Users/czl/projects/tttbot/WalletVault/store.mjs');
 
@@ -27,6 +28,26 @@ const gen = new Interface(['function buy(address token,uint256 amountIn,uint256 
 const four = new Interface(['function buyByBudget(address,uint256,uint256,uint256,bytes) payable', 'event TradeExecuted(address indexed token,address indexed trader,uint256 indexed presetId,bool isBuy,address quoteAsset,address vault,uint256 requestedTokenAmount,uint256 tokenAmount,uint256 curveQuoteAmount,uint256 traderQuoteAmount,uint256 lastPrice,uint256 slippageLimit,uint256 protocolFee,uint256 taxFee,uint256 devFee,uint256 antiSniperFee,uint256 totalRaised,uint256 remainingForSale)']);
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)']);
 const swap = { address: entry, topics: [id('Swap(address,uint256,uint256,uint256,uint256,address)')], data: '0x' };
+
+test('asset units cover zero through 255 decimals exactly and reject uint256 overflow', () => {
+  for(const [decimals,text,units] of [[0,'42',42n],[6,'200.123456',200123456n],[8,'1.00000001',100000001n],[18,'0.000000000000000001',1n],[81,`0.${'0'.repeat(80)}1`,1n],[255,`0.${'0'.repeat(254)}1`,1n]]) {
+    assert.equal(parseUnitsExact(text,decimals),units);
+    assert.equal(parseUnitsExact(formatUnitsExact(units,decimals),decimals),units);
+  }
+  assert.equal(parseUnitsExact('1.0000000',6),1000000n);
+  assert.throws(()=>parseUnitsExact('0.0000001',6),{code:'INVALID_AMOUNT'});
+  assert.throws(()=>parseUnitsExact('0.0000000000000000001',18),{code:'INVALID_AMOUNT'});
+  assert.throws(()=>parseUnitsExact((1n<<256n).toString(),0),{code:'INVALID_AMOUNT'});
+  assert.throws(()=>parseUnitsExact('1',256),{code:'INVALID_DECIMALS'});
+  assert.equal(parseUnitsExact(((1n<<256n)-1n).toString(),0),(1n<<256n)-1n);
+});
+
+test('integer slippage minimum retains protection at a single smallest unit', () => {
+  assert.equal(minimumAfterSlippage(1n,1000),1n);
+  assert.equal(minimumAfterSlippage(101n,1000),91n);
+  assert.equal(minimumAfterSlippage(1n,10000),0n);
+  assert.equal(minimumAfterSlippage(1000n,0),1000n);
+});
 
 test('historical ABI catalog decodes exact calldata without claiming execution or project identity', () => {
   const abi=new Interface(['function buy(uint256,uint256,address,uint256,bool)']);
@@ -257,7 +278,7 @@ class MockPool {
       const tx = params[0], sel = tx.data.slice(0, 10);
       if (sel === erc20.getFunction('balanceOf').selector) return erc20.encodeFunctionResult('balanceOf', [10n ** 24n]);
       if (sel === erc20.getFunction('allowance').selector) return erc20.encodeFunctionResult('allowance', [this.allowance]);
-      if (sel === erc20.getFunction('decimals').selector) return erc20.encodeFunctionResult('decimals', [6]);
+      if (sel === erc20.getFunction('decimals').selector) return erc20.encodeFunctionResult('decimals', [this.tokenDecimals ?? 6]);
       if (sel === erc20.getFunction('symbol').selector) return erc20.encodeFunctionResult('symbol', ['USD']);
       if (sel === erc20.getFunction('approve').selector) {
         const n = erc20.decodeFunctionData('approve', tx.data)[1];
@@ -310,7 +331,15 @@ test('outer quote binds chain, assets, wallet, amount, slippage and exact approv
   assert.equal(await api.approval({chainId:777,token,amount:10n,expectedSpender:entry}),entry);
   const quote=await api.swap({chainId:777,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:10000});
   assert.equal(quote.to,entry); assert.equal(quote.value,10n);
+  await assert.rejects(api.swap({chainId:777,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:10000,expectedOutputDecimals:6}),{code:'DEX_RESPONSE_INVALID'});
+  assert.equal((await api.swap({chainId:777,from:NATIVE,to:token,amount:10n,wallet:account,slippageBps:10000,expectedOutputDecimals:18})).outputDecimals,18);
   await assert.rejects(api.approval({chainId:777,token,amount:10n,expectedSpender:source}));
+});
+
+test('outer rejects zero minimum for protected slippage without changing 100% mode', async () => {
+  const api=new OuterDexClient({request:async(_path,p)=>[{routerResult:{chainIndex:'777',fromToken:{tokenContractAddress:p.fromTokenAddress},toToken:{tokenContractAddress:p.toTokenAddress,decimal:'18'},fromTokenAmount:p.amount,toTokenAmount:'1',dexRouterList:[{}]},tx:{from:p.userWalletAddress,to:entry,data:'0x12345678',value:p.amount,slippagePercent:p.slippagePercent,minReceiveAmount:'0'}}]});
+  await assert.rejects(api.swap({chainId:777,from:NATIVE,to:token,amount:1n,wallet:account,slippageBps:1000}),{code:'DEX_RESPONSE_INVALID'});
+  assert.equal((await api.swap({chainId:777,from:NATIVE,to:token,amount:1n,wallet:account,slippageBps:10000})).minOutput,'0');
 });
 
 test('outer rejects a mismatched quote and never broadcasts after failed simulation', async () => {
@@ -418,6 +447,14 @@ test('Four classic V1/V2 events route through the matching helper manager', asyn
   }
 });
 
+test('Four classic quote of one minimum unit keeps nonzero slippage protection', async () => {
+  const manager=MANAGERS[2], zero='0x'+'00'.repeat(20);
+  const pool={call:async()=>helper.encodeFunctionResult('tryBuy',[manager,zero,1n,1n,0n,1n,0n,1n])};
+  const plan={version:2,to:manager,token,payment:{kind:'native',token:null}};
+  const buy=await fourBuy(pool,plan,1n,1000);
+  assert.equal(managers.decodeFunctionData('buyTokenAMAP',buy.data).minAmount,1n);
+});
+
 test('Flap portal event and quote bind native buy and sell with slippage', async () => {
   const portal=PORTALS[56], event=flap.encodeEventLog(flap.getEvent('TokenBought'),[1,token,source,100,10,1,1]);
   const plan=flapPlan({chainId:56,logs:[{address:portal,...event}],token,from:source,transfers:new Map(),value:10n});
@@ -431,6 +468,37 @@ test('Flap portal event and quote bind native buy and sell with slippage', async
   assert.equal(buy.value,10n); assert.equal(decoded.minOutputAmount,900n); assert.equal(decoded.outputToken.toLowerCase(),token);
   const sell=await flapSwap(pool,plan,account,'sell',20n,10000);
   assert.equal(sell.value,0n); assert.equal(flap.decodeFunctionData('swapExactInput',sell.data)[0].inputToken.toLowerCase(),token);
+  const tinyPool={call:async()=>flap.encodeFunctionResult('quoteExactInput',[1n])};
+  const tiny=await flapSwap(tinyPool,plan,account,'buy',1n,1000);
+  assert.equal(flap.decodeFunctionData('swapExactInput',tiny.data)[0].minOutputAmount,1n);
+});
+
+test('custom native decimals control balances, displayed spending and buy value', async () => {
+  const pool=new MockPool(), ctx=await setup(pool);
+  const abi=new Interface(['function buyExactIn(address token,uint256 minOut) payable']);
+  pool.add(H('a'),{from:source,to:entry,value:q(100000n),input:abi.encodeFunctionData('buyExactIn',[token,1n])},[transfer(token,entry,source,1000n)]);
+  try {
+    await ctx.runtime.init({chains:[{chainId:777,rpcUrls:['https://mock.invalid'],nativeDecimals:6}],stateDirectory:ctx.directory,receiptTimeoutMs:0});
+    const a=await ctx.runtime.analyze({chainId:777,txHash:H('a'),token});
+    assert.equal(a.payment.decimals,6); assert.equal(a.sourceSpend,'0.1');
+    assert.equal((await ctx.runtime.balance({chainId:777})).native.amount,'1000000000000000.0');
+    await ctx.runtime.execute({analysisId:a.analysisId,amount:'0.2'});
+    assert.equal(pool.sends[0].value,200000n);
+    await assert.rejects(ctx.runtime.init({chains:[{chainId:777,rpcUrls:['https://mock.invalid'],nativeDecimals:256}],stateDirectory:ctx.directory}),{code:'INVALID_ARGUMENT'});
+  } finally {ctx.cleanup();}
+});
+
+test('payment token with 81 decimals is displayed, approved and spent without precision loss', async () => {
+  const pool=fixture({erc:true}); pool.tokenDecimals=81;
+  const ctx=await setup(pool);
+  try {
+    const a=await ctx.runtime.analyze({chainId:777,txHash:H('1'),token});
+    assert.equal(a.canExecute,true); assert.equal(a.payment.decimals,81);
+    assert.equal(a.sourceSpend,formatUnitsExact(1000n,81));
+    await ctx.runtime.execute({analysisId:a.analysisId,amount:`0.${'0'.repeat(80)}1`});
+    assert.equal(erc20.decodeFunctionData('approve',pool.sends[0].data)[1],1n);
+    assert.equal(gen.decodeFunctionData('buy',pool.sends[1].data).amountIn,1n);
+  } finally {ctx.cleanup();}
 });
 
 test('read-only balance reports native and payment asset independently', async () => {

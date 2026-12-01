@@ -1,5 +1,6 @@
-import { Interface, id, getAddress, toUtf8String, keccak256, formatUnits } from 'ethers';
+import { Interface, id, getAddress, toUtf8String, keccak256 } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
+import { formatUnitsExact } from './units.mjs';
 import { fourPlan } from './fourclassic.mjs';
 import { flapPlan } from './flap.mjs';
 import { decodeCatalog } from './signature-catalog.mjs';
@@ -191,7 +192,7 @@ export async function analyzeTransaction(pool, { chainId, txHash, token: candida
   }
   evidence.push(from===txFrom?'source-from-and-net-token-transfers-checked':'monitored-wallet-and-sender-are-distinct');
   let sourceSpend = null;
-  try { if (sourceAmount != null && payment?.decimals != null) sourceSpend = formatUnits(BigInt(sourceAmount), payment.decimals); } catch { /* Keep the raw value available. */ }
+  try { if (sourceAmount != null && payment?.decimals != null) sourceSpend = formatUnitsExact(BigInt(sourceAmount), payment.decimals); } catch { /* Keep the raw value available. */ }
   const assetChanges=[...transfers].filter(([,amount])=>amount!==0n).map(([asset,amount])=>({asset,amount:amount.toString()}));
   const publicRoles=plan?.kind==='catalog-inferred' ? Object.fromEntries(Object.entries(plan.roles).map(([key,indices])=>[key,[...new Set(indices.map(i=>plan.paths[i][0]))]])) : null;
   return { public: { chainId, sourceTxHash: txHash.toLowerCase(), sourceFrom: txFrom, monitoredWallet: from, entry: to, sourceValue: value.toString(), sourceAmount, sourceSpend, selector: input.slice(0, 10), sourceCalldata: input, token, payment, protocol, method, assetChanges,

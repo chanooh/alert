@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Interface, getAddress, keccak256, parseUnits, formatUnits, id } from 'ethers';
+import { Interface, getAddress, keccak256, id } from 'ethers';
+import { parseUnitsExact, formatUnitsExact, minimumAfterSlippage } from './units.mjs';
 import { RpcPool, RuntimeError } from './rpc.mjs';
 import { analyzeTransaction, buildBuy, buildSell } from './analyze.mjs';
 import { Journal } from './journal.mjs';
@@ -47,7 +48,7 @@ export class TradeRuntime {
         !Number.isInteger(approvalTimeoutMs) || approvalTimeoutMs < 0 || approvalTimeoutMs > 900000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid chain list or transaction timeout');
     const ids = new Set();
     for (const c of chains) {
-      if (!validChain(c.chainId) || ids.has(c.chainId) || !Array.isArray(c.rpcUrls) || !c.rpcUrls.length || c.rpcUrls.some(u => { try { return !['http:', 'https:'].includes(new URL(u).protocol); } catch { return true; } })) throw new RuntimeError('INVALID_ARGUMENT', 'Each chain needs a unique chainId and valid HTTP RPC URLs');
+      if (!validChain(c.chainId) || ids.has(c.chainId) || !Number.isInteger(c.nativeDecimals ?? 18) || (c.nativeDecimals ?? 18)<0 || (c.nativeDecimals ?? 18)>255 || !Array.isArray(c.rpcUrls) || !c.rpcUrls.length || c.rpcUrls.some(u => { try { return !['http:', 'https:'].includes(new URL(u).protocol); } catch { return true; } })) throw new RuntimeError('INVALID_ARGUMENT', 'Each chain needs a unique chainId, valid native decimals and HTTP RPC URLs');
       ids.add(c.chainId);
     }
     if (typeof vaultDirectory !== 'string' || !vaultDirectory || typeof stateDirectory !== 'string' || !stateDirectory) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid vault or state directory');
@@ -63,6 +64,7 @@ export class TradeRuntime {
     if (this.queues.size) throw new RuntimeError('BUSY', 'Cannot change chains while an execution is active');
     this.address = getAddress(signer.address).toLowerCase(); this.signer = signer; this.receiptTimeoutMs = receiptTimeoutMs; this.approvalTimeoutMs = approvalTimeoutMs;
     this.chains = new Map(chains.map(c => [c.chainId, this.createPool(c.chainId, c.rpcUrls)]));
+    this.nativeDecimals = new Map(chains.map(c => [c.chainId, c.nativeDecimals ?? 18]));
     this.analyses.clear();
     this.journal ??= new Journal(stateDirectory);
     await this.recover();
@@ -77,6 +79,12 @@ export class TradeRuntime {
   async analyze(params = {}) {
     const pool = this.pool(params.chainId);
     const result = await analyzeTransaction(pool, params), analysisId = randomUUID();
+    if (result.public.payment?.kind === 'native') {
+      const decimals=this.nativeDecimals.get(params.chainId);
+      result.public.payment.decimals=decimals;
+      if(result.plan?.payment?.kind==='native') result.plan.payment.decimals=decimals;
+      if(result.public.sourceAmount != null) result.public.sourceSpend=formatUnitsExact(BigInt(result.public.sourceAmount),decimals);
+    }
     this.analyses.set(analysisId, { ...result, chainId: params.chainId });
     return { analysisId, account: this.address, ...result.public };
   }
@@ -91,7 +99,7 @@ export class TradeRuntime {
     const outer = this.outer;
     const [chain, code, decimals] = await Promise.all([outer.chain(chainId), pool.call('eth_getCode', [asset, 'latest']), this.readUint(pool, asset, 'decimals', [])]);
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('INVALID_ARGUMENT', 'Target token has no contract code');
-    let paymentDecimals = 18, paymentSymbol;
+    let paymentDecimals = this.nativeDecimals.get(chainId), paymentSymbol;
     if (payment !== NATIVE) {
       paymentDecimals = Number(await this.readUint(pool, payment, 'decimals', []));
       try { const result = await pool.call('eth_call', [{to:payment,data:erc20.encodeFunctionData('symbol',[])},'latest']); paymentSymbol = String(erc20.decodeFunctionResult('symbol',result)[0]).slice(0,24); } catch { paymentSymbol = payment; }
@@ -110,12 +118,12 @@ export class TradeRuntime {
       catch { throw new RuntimeError('INVALID_ARGUMENT', 'Invalid payment token'); }
     }
     const nativePromise = pool.call('eth_getBalance', [this.address, 'latest'])
-      .then(value => ({ amount: formatUnits(BigInt(value), 18) }))
+      .then(value => ({ amount: formatUnitsExact(BigInt(value), this.nativeDecimals.get(chainId)) }))
       .catch(() => ({ error: 'BALANCE_UNAVAILABLE' }));
     const paymentPromise = asset ? Promise.all([
       this.readUint(pool, asset, 'balanceOf', [this.address]),
       this.readUint(pool, asset, 'decimals', [])
-    ]).then(([value, decimals]) => ({ amount: formatUnits(value, Number(decimals)), token: asset }))
+    ]).then(([value, decimals]) => ({ amount: formatUnitsExact(value, Number(decimals)), token: asset }))
       .catch(() => ({ error: 'BALANCE_UNAVAILABLE', token: asset })) : Promise.resolve(null);
     const [native, payment] = await Promise.all([nativePromise, paymentPromise]);
     return { account: this.address, native, payment };
@@ -129,10 +137,11 @@ export class TradeRuntime {
     if(side==='sell') {
       if(!/^(25|50|75|100)%$/.test(amount)) throw new RuntimeError('INVALID_AMOUNT','Invalid sell percentage');
       units=(await this.readUint(pool,plan.token,'balanceOf',[this.address]))*BigInt(parseInt(amount,10))/100n;
-    } else { try { units=parseUnits(amount,plan.paymentDecimals); } catch { throw new RuntimeError('INVALID_AMOUNT','Invalid amount'); } }
+    } else { try { units=parseUnitsExact(amount,plan.paymentDecimals); } catch { throw new RuntimeError('INVALID_AMOUNT','Invalid amount or asset precision'); } }
     if(units<=0n) throw new RuntimeError('INVALID_AMOUNT','Quote amount is zero');
-    const quote=await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps});
-    return {output:formatUnits(BigInt(quote.output),quote.outputDecimals),symbol:quote.outputSymbol,priceImpact:quote.priceImpact,dexes:quote.dexes};
+    const quote=await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps,
+      expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
+    return {output:formatUnitsExact(BigInt(quote.output),quote.outputDecimals),symbol:quote.outputSymbol,priceImpact:quote.priceImpact,dexes:quote.dexes};
   }
   async recover() {
     this.blocked.clear();
@@ -313,7 +322,7 @@ export class TradeRuntime {
     if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 10000 || !Number.isInteger(gasMultiplierBps) || gasMultiplierBps < 1 || gasMultiplierBps > 100000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid slippage or gas multiplier');
     if (typeof amount !== 'string' || !/^\d+(\.\d+)?$/.test(amount)) throw new RuntimeError('INVALID_ARGUMENT', 'Amount must be a positive decimal string');
     let units;
-    try { units = parseUnits(amount, plan.payment.decimals); } catch { throw new RuntimeError('INVALID_AMOUNT', 'Amount exceeds payment asset precision'); }
+    try { units = parseUnitsExact(amount, plan.payment.decimals); } catch { throw new RuntimeError('INVALID_AMOUNT', 'Invalid amount or payment asset precision'); }
     if (units <= 0n) throw new RuntimeError('INVALID_AMOUNT', 'Amount must be positive');
     const approvalTxHashes = [];
     const intent = { intentId, token: plan.token, amount, payment: plan.payment, entry: plan.to };
@@ -347,7 +356,7 @@ export class TradeRuntime {
     }
     if (plan.kind === 'catalog-inferred' && slippageBps !== 10000 && plan.roles.minimum.length === 0) throw new RuntimeError('QUOTE_UNAVAILABLE','Inferred ABI has no identified minimum-output parameter');
     const baseBuy = buildBuy({ ...plan, recipient: this.address }, units, 0n);
-    const minOut = slippageBps === 10000 ? 0n : await this.quoteFromTrace(pool, baseBuy, plan.token) * BigInt(10000 - slippageBps) / 10000n;
+    const minOut = slippageBps === 10000 ? 0n : minimumAfterSlippage(await this.quoteFromTrace(pool, baseBuy, plan.token),slippageBps);
     if (slippageBps !== 10000 && minOut === 0n) throw new RuntimeError('QUOTE_UNAVAILABLE', 'Calculated minimum output rounds to zero');
     const buy = minOut === 0n ? baseBuy : buildBuy({ ...plan, recipient: this.address }, units, minOut);
     await this.simulate(pool, buy);
@@ -389,7 +398,7 @@ export class TradeRuntime {
       if (!/^(25|50|75|100)%$/.test(amount)) throw new RuntimeError('INVALID_AMOUNT','Invalid sell percentage');
       units=(await this.readUint(pool, plan.token, 'balanceOf', [this.address]))*BigInt(parseInt(amount,10))/100n;
     } else {
-      try { units=parseUnits(amount,plan.paymentDecimals); } catch { throw new RuntimeError('INVALID_AMOUNT','Invalid payment amount'); }
+      try { units=parseUnitsExact(amount,plan.paymentDecimals); } catch { throw new RuntimeError('INVALID_AMOUNT','Invalid payment amount or asset precision'); }
     }
     if (units<=0n) throw new RuntimeError('INSUFFICIENT_BALANCE','Trade amount is zero');
     if (from===NATIVE) {
@@ -412,7 +421,8 @@ export class TradeRuntime {
         if(await this.readUint(pool,from,'allowance',[this.address,spender])<units) throw new RuntimeError('APPROVAL_FAILED','Allowance remains insufficient');
       }
     }
-    const trade=await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps});
+    const trade=await dex.swap({chainId,from,to,amount:units,wallet:this.address,slippageBps,
+      expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
     const code=await pool.call('eth_getCode',[trade.to,'latest']);
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('DEX_RESPONSE_INVALID','Swap router has no contract code');
     await this.simulate(pool,trade);

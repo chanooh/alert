@@ -3,6 +3,37 @@ import XCTest
 @testable import AlertCore
 
 final class LiveTradeEngineTests: XCTestCase {
+    func testCustomNativeDecimalsReachWorkerConfiguration() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let capture = dir.appendingPathComponent("init.json")
+        let script = dir.appendingPathComponent("worker.sh")
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"init"'*) printf '%s' "$line" > 'CAPTURE'; printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+            *'"balance"'*) printf '{"id":"%s","ok":true,"result":{"native":{"amount":"1"}}}\n' "$id" ;;
+            *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "CAPTURE", with: capture.path)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let registry = dir.appendingPathComponent("registry.json")
+        try "{\"chains\":[]}".write(to: registry, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: registry)
+        var settings = TradeSettings(walletVaultDirectory: dir.path)
+        settings.customChains = [CustomChainProfile(chainId: 70000, name: "Custom", nativeSymbol: "COIN", rpcUrl: "https://example.invalid", quickAmounts: ["1"], nativeDecimals: 6)]
+        let balance = await engine.walletBalance(chain: .custom, chainId: 70000, paymentToken: "", paymentSymbol: "COIN", settings: settings)
+        XCTAssertEqual(balance, "1 COIN")
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: capture)) as? [String: Any])
+        let params = try XCTUnwrap(payload["params"] as? [String: Any])
+        let chains = try XCTUnwrap(params["chains"] as? [[String: Any]])
+        let chain = try XCTUnwrap(chains.first { $0["chainId"] as? Int == 70000 })
+        XCTAssertEqual(chain["nativeDecimals"] as? Int, 6)
+    }
+
     func testStructuredNotificationAnalysisAndExecutionUseSameIdentity() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

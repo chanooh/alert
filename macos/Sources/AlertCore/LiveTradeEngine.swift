@@ -6,6 +6,7 @@ public actor LiveTradeEngine: TradeEngine {
     private struct ChainConfig: Equatable, Sendable {
         let chainId: Int
         let urls: [String]
+        let nativeDecimals: Int
     }
     private struct Config: Equatable, Sendable {
         let vaultDirectory: String
@@ -304,7 +305,7 @@ public actor LiveTradeEngine: TradeEngine {
             if inFlightConfig == config { return }
             return try await ensureInitialized(settings)
         }
-        let chainData: [[String: Any]] = config.chains.map { ["chainId": $0.chainId, "rpcUrls": $0.urls] }
+        let chainData: [[String: Any]] = config.chains.map { ["chainId": $0.chainId, "rpcUrls": $0.urls, "nativeDecimals": $0.nativeDecimals] }
         let task = Task { [worker] in
             _ = try await worker.call(method: "init", params: ["chains": chainData, "vaultDirectory": config.vaultDirectory], timeout: .seconds(30))
         }
@@ -336,6 +337,7 @@ public actor LiveTradeEngine: TradeEngine {
         let supplied = settings.walletVaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
         var urlsByID: [Int: [String]] = [:]
+        var decimalsByID: [Int: Int] = [:]
         if let data = try? Data(contentsOf: registryURL),
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let rows = object["chains"] as? [[String: Any]] {
@@ -354,11 +356,14 @@ public actor LiveTradeEngine: TradeEngine {
             urlsByID[id] = Array(NSOrderedSet(array: all)) as? [String] ?? all
         }
         for custom in settings.customChains ?? [] where custom.chainId > 0 && TradeChain.from(chainId: custom.chainId) == nil {
+            let decimals = custom.nativeDecimals ?? 18
+            guard (0...255).contains(decimals) else { throw TradeProcess.WorkerError.unavailable("自定义链原生币精度必须在 0–255 之间") }
             urlsByID[custom.chainId] = splitURLs(custom.rpcUrl)
+            decimalsByID[custom.chainId] = decimals
         }
         let chains = urlsByID.keys.sorted().compactMap { id -> ChainConfig? in
             guard let urls = urlsByID[id], !urls.isEmpty else { return nil }
-            return ChainConfig(chainId: id, urls: urls)
+            return ChainConfig(chainId: id, urls: urls, nativeDecimals: decimalsByID[id] ?? 18)
         }
         guard !chains.isEmpty else { throw TradeProcess.WorkerError.unavailable("没有配置任何 EVM RPC") }
         return Config(vaultDirectory: vault, chains: chains)

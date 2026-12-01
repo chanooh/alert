@@ -1,5 +1,6 @@
 import { Interface, getAddress } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
+import { minimumAfterSlippage } from './units.mjs';
 
 export const PORTALS={56:'0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0',4663:'0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09',
   8453:'0x0000bc1c4fd15dd79029af8f5d77d68ae4490000',196:'0xb30d8c4216e1f21f27444d2ffae3ad577808678'};
@@ -28,6 +29,6 @@ export async function flapSwap(pool,plan,wallet,side,units,slippageBps) {
   const raw=await pool.call('eth_call',[{from:wallet,to:plan.to,data:flap.encodeFunctionData('quoteExactInput',[[from,to,units]])},'latest']);
   const out=flap.decodeFunctionResult('quoteExactInput',raw)[0];
   if(out<=0n) throw new RuntimeError('QUOTE_UNAVAILABLE','Flap returned zero output');
-  const min=out*BigInt(10000-slippageBps)/10000n;
+  const min=minimumAfterSlippage(out,slippageBps);
   return {to:plan.to,value:side==='buy'&&payment===ZERO?units:0n,data:flap.encodeFunctionData('swapExactInput',[[from,to,units,min,'0x']])};
 }

@@ -46,6 +46,7 @@ struct SettingsSheetView: View {
     @State private var customIDText = ""
     @State private var customName = ""
     @State private var customSymbol = ""
+    @State private var customDecimals = "18"
     @State private var customRPCs = ""
     @State private var customAmounts = ""
     @State private var customError = ""
@@ -405,6 +406,7 @@ struct SettingsSheetView: View {
                         LabeledField("名称", placeholder: "链名称", text: $customName)
                         LabeledField("原生币符号", placeholder: "ETH", text: $customSymbol)
                     }
+                    LabeledField("原生币精度（0–255）", placeholder: "18", text: $customDecimals)
                     LabeledField("RPC 地址（多个 HTTPS 地址用逗号分隔）", placeholder: "https://..., https://...", text: $customRPCs)
                     LabeledField("快捷买入金额（按实际付款资产计，逗号分隔）", placeholder: "0.01, 0.05, 0.1", text: $customAmounts)
                     if !customError.isEmpty {
@@ -450,6 +452,7 @@ struct SettingsSheetView: View {
         customIDText = ""
         customName = ""
         customSymbol = ""
+        customDecimals = "18"
         customRPCs = ""
         customAmounts = ""
         customError = ""
@@ -460,6 +463,7 @@ struct SettingsSheetView: View {
         customIDText = String(chain.chainId)
         customName = chain.name
         customSymbol = chain.nativeSymbol
+        customDecimals = String(chain.nativeDecimals ?? 18)
         customRPCs = chain.rpcUrl
         customAmounts = chain.quickAmounts.joined(separator: ", ")
         customError = ""
@@ -479,6 +483,10 @@ struct SettingsSheetView: View {
         }
         let name = customName.trimmingCharacters(in: .whitespacesAndNewlines)
         let symbol = customSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let decimals = Int(customDecimals.trimmingCharacters(in: .whitespacesAndNewlines)), (0...255).contains(decimals) else {
+            customError = "原生币精度必须是 0 至 255 的整数。"
+            return false
+        }
         let rpcs = customRPCs.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !name.isEmpty, !symbol.isEmpty, !rpcs.isEmpty,
               rpcs.allSatisfy({ raw in
@@ -489,17 +497,14 @@ struct SettingsSheetView: View {
             return false
         }
         let amounts = customAmounts.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !amounts.isEmpty, amounts.allSatisfy({ value in
-            value.range(of: "^[0-9]+(\\.[0-9]+)?$", options: .regularExpression) != nil
-                && (Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) ?? 0) > 0
-        }) else {
+        guard !amounts.isEmpty, amounts.allSatisfy(TradeAmountInput.isPositiveDecimal) else {
             customError = "快捷金额必须是以逗号分隔的正数。"
             return false
         }
         var chains = tradeDraft.customChains ?? []
         if let oldID = customEditingID { chains.removeAll { $0.chainId == oldID } }
         let assetAmounts = tradeDraft.customChain(id: customEditingID ?? id)?.assetQuickAmounts
-        chains.append(CustomChainProfile(chainId: id, name: name, nativeSymbol: symbol, rpcUrl: rpcs.joined(separator: ", "), quickAmounts: amounts, assetQuickAmounts: assetAmounts))
+        chains.append(CustomChainProfile(chainId: id, name: name, nativeSymbol: symbol, rpcUrl: rpcs.joined(separator: ", "), quickAmounts: amounts, assetQuickAmounts: assetAmounts, nativeDecimals: decimals))
         tradeDraft.customChains = chains
         customEditingID = id
         customError = ""
@@ -524,10 +529,7 @@ struct SettingsSheetView: View {
         let amounts = assetAmounts.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let id = Int(assetChainID.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0,
               address.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil,
-              !amounts.isEmpty, amounts.allSatisfy({
-                  $0.range(of: "^[0-9]+(\\.[0-9]+)?$", options: .regularExpression) != nil &&
-                  (Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) ?? 0) > 0
-              }) else { assetError = "请填写有效的链 ID、代币合约和正数金额。"; return }
+              !amounts.isEmpty, amounts.allSatisfy(TradeAmountInput.isPositiveDecimal) else { assetError = "请填写有效的链 ID、代币合约和正数金额。"; return }
         if let chain = TradeChain.from(chainId: id) {
             var profile = tradeDraft.profile(for: chain)
             var values = profile.assetQuickAmounts ?? [:]
