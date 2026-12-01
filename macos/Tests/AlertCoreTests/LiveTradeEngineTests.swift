@@ -169,5 +169,17 @@ final class LiveTradeEngineTests: XCTestCase {
         let envFile = dir.appendingPathComponent(".env")
         try "OKX_API_KEY=k\nOKX_SECRET_KEY=s\nOKX_PASSPHRASE=p\n".write(to: envFile, atomically: true, encoding: .utf8)
         XCTAssertTrue(OkxCredentialsStatus.inspect(file: envFile.path).isReady)
+
+        // New outer DEX routing, approval mode, and watched holdings remain backward-compatible
+        let legacyJSON = #"{"enabled":true,"walletSource":"walletVault","walletVaultDirectory":"","oneClickInstantSend":false,"autoPrefetchOnAlert":true,"defaultSlippage":"fastZero","defaultGas":"fast","chainProfiles":{}}"#
+        var decoded = try JSONDecoder().decode(TradeSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.resolvedOuterProvider, .autoBest)
+        XCTAssertEqual(decoded.resolvedApprovalMode, .exact)
+        XCTAssertEqual(decoded.resolvedNativeDexToleranceBps, 30)
+        XCTAssertFalse(decoded.resolvedPreApproveAfterBuy)
+        decoded.upsertWatchedHolding(chainId: 56, token: token, note: "tttbot")
+        XCTAssertEqual(decoded.watchedHoldings?.count, 1)
+        decoded.removeWatchedHolding(chainId: 56, token: token)
+        XCTAssertNil(decoded.watchedHoldings)
     }
 }

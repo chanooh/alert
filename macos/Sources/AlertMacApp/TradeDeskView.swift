@@ -36,6 +36,32 @@ struct TradeDeskView: View {
     @State private var busyTxHash: String?
     @State private var inspectionTarget: (chainId: Int, txHash: String, result: UnresolvedInspection)?
     @State private var pendingCancelTarget: PortfolioOrder?
+    @State private var showAddWatchBar = false
+    @State private var watchChainId: Int = 56
+    @State private var watchTokenInput = ""
+    @State private var watchNoteInput = ""
+    @State private var watchError = ""
+    @State private var valuationHints: [String: String] = [:]
+
+    private var evmChainChoices: [(id: Int, name: String)] {
+        var rows: [(Int, String)] = TradeChain.allCases.filter { $0.isEvm && $0 != .custom }.compactMap { c in
+            guard let id = c.chainId else { return nil }
+            return (id, c.displayName)
+        }
+        for custom in appState.config.trade.customChains ?? [] {
+            rows.append((custom.chainId, custom.name))
+        }
+        return rows
+    }
+
+    private var watchedOnlyItems: [WatchedTokenItem] {
+        let existingKeys = Set(appState.portfolio.holdings.map { "\($0.chainId):\($0.token.lowercased())" })
+        return (appState.config.trade.watchedHoldings ?? []).filter { item in
+            if existingKeys.contains("\(item.chainId):\(item.token.lowercased())") { return false }
+            if let cid = chainFilterId, item.chainId != cid { return false }
+            return true
+        }
+    }
 
     private var filteredHoldings: [PortfolioHolding] {
         appState.portfolio.holdings.filter { item in
@@ -303,6 +329,20 @@ struct TradeDeskView: View {
                     Toggle("仅看有余额", isOn: $onlyPositiveHoldings)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11.5))
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showAddWatchBar.toggle()
+                            watchError = ""
+                        }
+                    } label: {
+                        Label(showAddWatchBar ? "收起" : "添加持仓", systemImage: showAddWatchBar ? "chevron.up" : "plus.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 5) {
@@ -322,30 +362,79 @@ struct TradeDeskView: View {
                             }
                         }
                     }
+                    Spacer()
                 }
-                Spacer()
+            }
+
+            if subTab == .holdings && showAddWatchBar {
+                addWatchBarView
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
+    private var addWatchBarView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Picker("", selection: $watchChainId) {
+                    ForEach(evmChainChoices, id: \.id) { c in
+                        Text(c.name).tag(c.id)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 105)
+
+                TextField("粘贴外部买入的代币 CA（0x...）", text: $watchTokenInput)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+
+                TextField("备注（可选）", text: $watchNoteInput)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5))
+                    .frame(width: 96)
+
+                Button("加入") {
+                    let ca = watchTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard ca.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil else {
+                        watchError = "请输入有效的 0x 代币合约地址"
+                        return
+                    }
+                    appState.addWatchedHolding(chainId: watchChainId, token: ca, note: watchNoteInput)
+                    watchTokenInput = ""
+                    watchNoteInput = ""
+                    watchError = ""
+                    showAddWatchBar = false
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            if !watchError.isEmpty {
+                Text(watchError)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9))
+    }
+
     // MARK: - Holdings List
 
     private var holdingsListView: some View {
         Group {
-            if filteredHoldings.isEmpty {
+            if filteredHoldings.isEmpty && watchedOnlyItems.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "tray")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
                     Text(appState.portfolio.holdings.isEmpty ? "暂无交易持仓记录" : "当前筛选下无持仓")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("在左侧粘贴任意 CA 或 TxHash 下单后，这里会自动汇总已买代币与链上实时余额。")
+                    Text("在左侧粘贴任意 CA 或 TxHash 下单后会自动汇总在这里；也可点上方「添加持仓」跟踪脚本买入的代币。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 300)
+                        .frame(maxWidth: 320)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
@@ -356,6 +445,12 @@ struct TradeDeskView: View {
                             HoldingRowCard(
                                 holding: holding,
                                 chainName: appState.config.trade.chainDisplayName(chainId: holding.chainId),
+                                nativeSymbol: appState.config.trade.chainNativeSymbol(chainId: holding.chainId),
+                                valuationText: valuationHints[holding.id],
+                                onQueryValuation: {
+                                    valuationHints[holding.id] = "估值接口待接入（原生/聚合全卖折算）"
+                                    appState.showToast("持仓实时估值 UI 骨架已就位，待接入后台批量询价")
+                                },
                                 onCopyToken: {
                                     MacSystemActions.copyToPasteboard(holding.token)
                                     appState.showToast("已复制代币 CA")
@@ -371,6 +466,36 @@ struct TradeDeskView: View {
                                     appState.openTradeDesk(chainId: holding.chainId, route: route, side: .buy, token: holding.token, txHash: holding.lastSourceTxHash)
                                 }
                             )
+                        }
+
+                        if !watchedOnlyItems.isEmpty {
+                            HStack {
+                                Text("手动关注的持仓（外部脚本 / 自选）")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.top, filteredHoldings.isEmpty ? 0 : 6)
+
+                            ForEach(watchedOnlyItems) { item in
+                                WatchedHoldingRowCard(
+                                    item: item,
+                                    chainName: appState.config.trade.chainDisplayName(chainId: item.chainId),
+                                    onCopyToken: {
+                                        MacSystemActions.copyToPasteboard(item.token)
+                                        appState.showToast("已复制代币 CA")
+                                    },
+                                    onSellOuter: {
+                                        appState.openTradeDesk(chainId: item.chainId, route: .outerDex, side: .sell, token: item.token)
+                                    },
+                                    onBuyMore: {
+                                        appState.openTradeDesk(chainId: item.chainId, route: .outerDex, side: .buy, token: item.token)
+                                    },
+                                    onRemove: {
+                                        appState.removeWatchedHolding(chainId: item.chainId, token: item.token)
+                                    }
+                                )
+                            }
                         }
                     }
                     .padding(14)
@@ -484,6 +609,9 @@ struct TradeDeskView: View {
 private struct HoldingRowCard: View {
     let holding: PortfolioHolding
     let chainName: String
+    let nativeSymbol: String
+    let valuationText: String?
+    let onQueryValuation: () -> Void
     let onCopyToken: () -> Void
     let onSellOuter: () -> Void
     let onSellInner: (() -> Void)?
@@ -538,6 +666,15 @@ private struct HoldingRowCard: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
+                    if let valuationText {
+                        Text(valuationText)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                    } else if holding.hasPositiveBalance {
+                        Text("约 — \(nativeSymbol)（待估价）")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
                     Text("买 \(holding.buyCount) · 卖 \(holding.sellCount)")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
@@ -575,6 +712,12 @@ private struct HoldingRowCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
+                if holding.hasPositiveBalance {
+                    Button("查估值", action: onQueryValuation)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+
                 Spacer()
 
                 if !holding.lastActivityAt.isEmpty {
@@ -596,6 +739,86 @@ private struct HoldingRowCard: View {
         guard let dot = raw.firstIndex(of: ".") else { return raw }
         let fracEnd = raw.index(dot, offsetBy: min(7, raw.distance(from: dot, to: raw.endIndex)))
         return String(raw[..<fracEnd])
+    }
+}
+
+private struct WatchedHoldingRowCard: View {
+    let item: WatchedTokenItem
+    let chainName: String
+    let onCopyToken: () -> Void
+    let onSellOuter: () -> Void
+    let onBuyMore: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(item.note.isEmpty ? AlertTextParser.abbreviate(item.token, head: 6, tail: 4) : item.note)
+                    .font(.system(size: 13.5, weight: .bold))
+                Text(chainName)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+                Text("手动关注")
+                    .font(.system(size: 10, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("移出自选持仓")
+            }
+
+            Button(action: onCopyToken) {
+                HStack(spacing: 4) {
+                    Text(item.token)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                Button {
+                    onSellOuter()
+                } label: {
+                    Label("外盘卖出", systemImage: "arrow.down.right.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.90, green: 0.36, blue: 0.22))
+                .controlSize(.small)
+
+                Button("加仓买入", action: onBuyMore)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                Spacer()
+
+                Text("余额同步待接入")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(11)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.primary.opacity(0.09), lineWidth: 1)
+        )
     }
 }
 

@@ -160,6 +160,148 @@ public enum TradeRouteMode: String, Codable, CaseIterable, Identifiable, Sendabl
     }
 }
 
+public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case autoBest
+    case nativeDex
+    case kyberSwap
+    case okx
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .autoBest: return "自动最优（原生优先）"
+        case .nativeDex: return "仅原生 DEX"
+        case .kyberSwap: return "KyberSwap"
+        case .okx: return "OKX 聚合"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .autoBest: return "自动最优"
+        case .nativeDex: return "原生 DEX"
+        case .kyberSwap: return "KyberSwap"
+        case .okx: return "OKX"
+        }
+    }
+
+    public var feeBadge: String {
+        switch self {
+        case .autoBest: return "原生优先"
+        case .nativeDex: return "0 聚合费"
+        case .kyberSwap: return "免 Key"
+        case .okx: return "兜底聚合"
+        }
+    }
+
+    /// Whether the backend execution path is wired in the current runtime.
+    public var isBackendWired: Bool {
+        switch self {
+        case .okx, .autoBest: return true
+        case .nativeDex, .kyberSwap: return false
+        }
+    }
+}
+
+public enum ApprovalMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case exact
+    case unlimited
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .exact: return "精确授权（按本次金额）"
+        case .unlimited: return "无限授权（MaxUint256）"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .exact: return "精确授权"
+        case .unlimited: return "无限授权"
+        }
+    }
+}
+
+public struct OuterQuoteCandidate: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let provider: OuterDexProvider
+    public let venueLabel: String
+    public let outputDisplay: String
+    public let feeTag: String
+    public let statusText: String
+    public let isAvailable: Bool
+    public let isRecommended: Bool
+
+    public init(
+        id: String,
+        provider: OuterDexProvider,
+        venueLabel: String,
+        outputDisplay: String,
+        feeTag: String,
+        statusText: String,
+        isAvailable: Bool,
+        isRecommended: Bool = false
+    ) {
+        self.id = id
+        self.provider = provider
+        self.venueLabel = venueLabel
+        self.outputDisplay = outputDisplay
+        self.feeTag = feeTag
+        self.statusText = statusText
+        self.isAvailable = isAvailable
+        self.isRecommended = isRecommended
+    }
+}
+
+public struct NativeDexCatalogEntry: Identifiable, Equatable, Sendable {
+    public let chainId: Int
+    public let chainName: String
+    public let venues: String
+    public let bridgeTokens: String
+
+    public var id: Int { chainId }
+
+    public init(chainId: Int, chainName: String, venues: String, bridgeTokens: String) {
+        self.chainId = chainId
+        self.chainName = chainName
+        self.venues = venues
+        self.bridgeTokens = bridgeTokens
+    }
+
+    public static let defaults: [NativeDexCatalogEntry] = [
+        NativeDexCatalogEntry(chainId: 56, chainName: "BSC", venues: "PancakeSwap V2 / V3", bridgeTokens: "USDT · USDC · USD1"),
+        NativeDexCatalogEntry(chainId: 8453, chainName: "Base", venues: "Uniswap V2 / V3 · Aerodrome", bridgeTokens: "USDC · VIRTUAL"),
+        NativeDexCatalogEntry(chainId: 1, chainName: "Ethereum", venues: "Uniswap V2 / V3", bridgeTokens: "USDC · USDT"),
+        NativeDexCatalogEntry(chainId: 42161, chainName: "Arbitrum", venues: "Uniswap V2 / V3", bridgeTokens: "USDC · USDT")
+    ]
+
+    public static func venueSummary(for chainId: Int?) -> String {
+        guard let chainId, let hit = defaults.first(where: { $0.chainId == chainId }) else {
+            return "原生 V2 / V3 Router"
+        }
+        return hit.venues
+    }
+}
+
+public struct WatchedTokenItem: Codable, Equatable, Identifiable, Sendable {
+    public let chainId: Int
+    public let token: String
+    public var note: String
+    public let addedAt: Int64
+
+    public var id: String { "\(chainId):\(token.lowercased())" }
+
+    public init(chainId: Int, token: String, note: String = "", addedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        self.chainId = chainId
+        self.token = token.lowercased()
+        self.note = note
+        self.addedAt = addedAt
+    }
+}
+
 public enum TradeManualInput {
     public static func context(chainId: Int, route: TradeRouteMode, token rawToken: String, txHash rawHash: String) -> AlertTradeContext? {
         let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -309,6 +451,33 @@ public struct TradeSettings: Codable, Equatable, Sendable {
     public var customChains: [CustomChainProfile]?
     public var outerCredentialsFile: String?
     public var outerProxyURL: String?
+    public var defaultOuterProvider: OuterDexProvider?
+    public var approvalMode: ApprovalMode?
+    public var preApproveAfterBuy: Bool?
+    public var nativeDexToleranceBps: Int?
+    public var kyberSwapEnabled: Bool?
+    public var watchedHoldings: [WatchedTokenItem]?
+
+    public var resolvedOuterProvider: OuterDexProvider { defaultOuterProvider ?? .autoBest }
+    public var resolvedApprovalMode: ApprovalMode { approvalMode ?? .exact }
+    public var resolvedPreApproveAfterBuy: Bool { preApproveAfterBuy ?? false }
+    public var resolvedNativeDexToleranceBps: Int { nativeDexToleranceBps ?? 30 }
+    public var resolvedKyberSwapEnabled: Bool { kyberSwapEnabled ?? true }
+
+    public mutating func upsertWatchedHolding(chainId: Int, token: String, note: String = "") {
+        let normalized = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil else { return }
+        var list = watchedHoldings ?? []
+        list.removeAll { $0.chainId == chainId && $0.token.lowercased() == normalized }
+        list.insert(WatchedTokenItem(chainId: chainId, token: normalized, note: note.trimmingCharacters(in: .whitespacesAndNewlines)), at: 0)
+        watchedHoldings = list
+    }
+
+    public mutating func removeWatchedHolding(chainId: Int, token: String) {
+        let normalized = token.lowercased()
+        watchedHoldings?.removeAll { $0.chainId == chainId && $0.token.lowercased() == normalized }
+        if watchedHoldings?.isEmpty == true { watchedHoldings = nil }
+    }
 
     public init(
         enabled: Bool = true,

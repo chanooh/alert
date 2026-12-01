@@ -393,6 +393,31 @@ final class AppState: ObservableObject {
         activeWorkspace = .tradeDesk
     }
 
+    func addWatchedHolding(chainId: Int, token: String, note: String = "") {
+        var next = config.trade
+        next.upsertWatchedHolding(chainId: chainId, token: token, note: note)
+        config.trade = next
+        configRepo.save(config)
+        showToast("已添加到持仓关注列表")
+    }
+
+    func removeWatchedHolding(chainId: Int, token: String) {
+        var next = config.trade
+        next.removeWatchedHolding(chainId: chainId, token: token)
+        config.trade = next
+        configRepo.save(config)
+        showToast("已移除自选持仓")
+    }
+
+    func updateQuickApprovalPolicy(mode: ApprovalMode, preApproveAfterBuy: Bool) {
+        var next = config.trade
+        next.approvalMode = mode
+        next.preApproveAfterBuy = preApproveAfterBuy
+        config.trade = next
+        configRepo.save(config)
+        showToast("已更新授权策略（后端逻辑待接入）")
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         guard Bundle.main.bundleURL.pathExtension == "app" else {
             showToast("请先从 Alert.app 启动后再开启登录自启")

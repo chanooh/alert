@@ -14,6 +14,7 @@ final class TradeCardViewModel: ObservableObject {
     @Published var selectedChain: TradeChain?
     @Published var selectedCustomChainID: Int?
     @Published var routeMode: TradeRouteMode = .innerCurve
+    @Published var outerProvider: OuterDexProvider = .autoBest
     @Published var side: TradeSide = .buy
     @Published var amountText: String = "0.1"
     @Published var outerPaymentToken: String = ""
@@ -247,16 +248,76 @@ final class TradeCardViewModel: ObservableObject {
                 && selectedCustomChainID.flatMap { currentTradeSettings.customChain(id: $0) } != nil))
     }
 
+    var nativeToleranceText: String {
+        let bps = currentTradeSettings.resolvedNativeDexToleranceBps
+        if bps == 0 { return "0%" }
+        let pct = Double(bps) / 100.0
+        return String(format: "%.1f%%", pct)
+    }
+
+    var outerQuoteCandidates: [OuterQuoteCandidate] {
+        let nativeVenue = NativeDexCatalogEntry.venueSummary(for: activeChainId)
+        var rows: [OuterQuoteCandidate] = [
+            OuterQuoteCandidate(
+                id: "native",
+                provider: .nativeDex,
+                venueLabel: nativeVenue,
+                outputDisplay: "待接入链上 Multicall 询价",
+                feeTag: "0 聚合费 · 优先",
+                statusText: "骨架",
+                isAvailable: false
+            )
+        ]
+        if currentTradeSettings.resolvedKyberSwapEnabled || outerProvider == .kyberSwap {
+            rows.append(
+                OuterQuoteCandidate(
+                    id: "kyber",
+                    provider: .kyberSwap,
+                    venueLabel: "KyberSwap 聚合",
+                    outputDisplay: "待接入免 Key 报价",
+                    feeTag: "免 Key",
+                    statusText: "骨架",
+                    isAvailable: false
+                )
+            )
+        }
+        let okxReady = snapshot?.canExecute == true && routeMode == .outerDex
+        rows.append(
+            OuterQuoteCandidate(
+                id: "okx",
+                provider: .okx,
+                venueLabel: "OKX 聚合",
+                outputDisplay: quoteDisplay == "—" ? (okxReady ? "等待报价" : "填写 CA 后询价") : quoteDisplay,
+                feeTag: "已接入",
+                statusText: okxReady ? "实盘可用" : "待解析",
+                isAvailable: okxReady,
+                isRecommended: okxReady
+            )
+        )
+        return rows
+    }
+
+    func selectOuterProvider(_ provider: OuterDexProvider) {
+        outerProvider = provider
+        if provider.isBackendWired {
+            scheduleQuote()
+        }
+    }
+
     var canExecute: Bool {
         guard let item = boundAlert,
               canStartAnalysis, (side == .sell || validAmount), !isAnalyzing, let snapshot,
               snapshot.alertId == item.id, snapshot.chain == selectedChain,
               snapshot.route == routeMode, snapshot.canExecute, (side != .sell || snapshot.canSell) else { return false }
+        if routeMode == .outerDex && !outerProvider.isBackendWired { return false }
         if case .stub = snapshot.simulationState { return false }
         return true
     }
 
     var analysisState: TradeSimulationState {
+        if routeMode == .outerDex && !outerProvider.isBackendWired {
+            return .stub(note: "「\(outerProvider.shortLabel)」UI 骨架就绪 · 逻辑待接入（切「自动最优」或「OKX」可实盘）")
+        }
         if !hasTrustedTrade {
             return .warning(note: routeMode == .innerCurve ? "请粘贴来源交易哈希（代币地址可留空）" : "请填写代币合约地址（CA）")
         }
@@ -501,6 +562,7 @@ final class TradeCardViewModel: ObservableObject {
         manualTxHash = detected.preferredTransaction ?? ""
         useManualInput = false
         routeMode = (boundAlert?.trade != nil || !manualTxHash.isEmpty) ? .innerCurve : (manualToken.isEmpty ? .innerCurve : .outerDex)
+        outerProvider = currentTradeSettings.resolvedOuterProvider
         side = .buy
         slippage = currentTradeSettings.defaultSlippage
         gasPreset = currentTradeSettings.defaultGas
@@ -533,6 +595,7 @@ final class TradeCardViewModel: ObservableObject {
         unresolvedResult = nil
         slippage = currentTradeSettings.defaultSlippage
         gasPreset = currentTradeSettings.defaultGas
+        outerProvider = currentTradeSettings.resolvedOuterProvider
         useManualInput = true
 
         if let seed {

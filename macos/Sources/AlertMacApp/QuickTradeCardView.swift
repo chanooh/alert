@@ -47,6 +47,8 @@ struct QuickTradeCardView: View {
             }
 
             if vm.routeMode == .outerDex {
+                outerRoutingSection
+
                 HStack(spacing: 8) {
                     TextField("付款 / 收款代币合约（留空为原生币）", text: $vm.outerPaymentToken)
                         .textFieldStyle(.roundedBorder)
@@ -386,6 +388,111 @@ struct QuickTradeCardView: View {
         }
     }
 
+    private var outerRoutingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("外盘路由")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(OuterDexProvider.allCases) { provider in
+                            let active = vm.outerProvider == provider
+                            Button {
+                                vm.selectOuterProvider(provider)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(provider.shortLabel)
+                                        .font(.system(size: 11, weight: active ? .bold : .medium))
+                                    if !provider.isBackendWired {
+                                        Text("骨架")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(Color.secondary.opacity(0.18), in: Capsule())
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(active ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+                                )
+                                .foregroundStyle(active ? Color.accentColor : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            VStack(spacing: 4) {
+                ForEach(vm.outerQuoteCandidates) { candidate in
+                    let isLocked = vm.outerProvider == candidate.provider
+                    let isActiveInAuto = vm.outerProvider == .autoBest && candidate.isRecommended
+                    let highlighted = isLocked || isActiveInAuto
+                    Button {
+                        vm.selectOuterProvider(candidate.provider)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: highlighted ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(highlighted ? Color.accentColor : .secondary)
+
+                            Text(candidate.venueLabel)
+                                .font(.system(size: 11.5, weight: highlighted ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Text(candidate.feeTag)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    (candidate.provider == .nativeDex ? Color.green : candidate.isAvailable ? Color.accentColor : Color.secondary).opacity(0.14),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(candidate.provider == .nativeDex ? Color(red: 0.14, green: 0.68, blue: 0.38) : candidate.isAvailable ? Color.accentColor : .secondary)
+
+                            Spacer(minLength: 6)
+
+                            Text(candidate.outputDisplay)
+                                .font(.system(size: 11, design: candidate.isAvailable ? .monospaced : .default))
+                                .foregroundStyle(candidate.isAvailable ? .primary : .secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            highlighted ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(highlighted ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("自动最优：原生与聚合价差 ≤ \(vm.nativeToleranceText) 时优先原生 DEX（省 Gas、0 聚合费）；接入原生/Kyber 逻辑前暂由 OKX 实盘兜底。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+    }
+
     private var tradeControlsBar: some View {
         HStack(spacing: 8) {
             Picker("", selection: Binding(
@@ -399,6 +506,51 @@ struct QuickTradeCardView: View {
             .frame(width: 120)
 
             Spacer()
+
+            Menu {
+                ForEach(ApprovalMode.allCases) { mode in
+                    Button {
+                        appState.updateQuickApprovalPolicy(
+                            mode: mode,
+                            preApproveAfterBuy: appState.config.trade.resolvedPreApproveAfterBuy
+                        )
+                    } label: {
+                        HStack {
+                            Text(mode.label)
+                            if appState.config.trade.resolvedApprovalMode == mode {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    appState.updateQuickApprovalPolicy(
+                        mode: appState.config.trade.resolvedApprovalMode,
+                        preApproveAfterBuy: !appState.config.trade.resolvedPreApproveAfterBuy
+                    )
+                } label: {
+                    HStack {
+                        Text("买入后自动预授权（抢卖提速）")
+                        if appState.config.trade.resolvedPreApproveAfterBuy {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: appState.config.trade.resolvedPreApproveAfterBuy ? "checkmark.shield.fill" : "checkmark.shield")
+                        .font(.system(size: 10.5))
+                    Text(appState.config.trade.resolvedApprovalMode.shortLabel)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("ERC-20 授权策略（UI 骨架，后续接入执行逻辑）")
 
             Menu {
                 ForEach(SlippagePreset.allCases) { preset in

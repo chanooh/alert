@@ -357,14 +357,101 @@ struct SettingsSheetView: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("ERC-20 授权模式")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text("骨架")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.secondary.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+                        Picker("", selection: Binding(
+                            get: { tradeDraft.resolvedApprovalMode },
+                            set: { tradeDraft.approvalMode = $0 }
+                        )) {
+                            ForEach(ApprovalMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Toggle("买入确认后自动后台预授权卖出合约（抢卖快 1 个块 · 待接入）", isOn: Binding(
+                        get: { tradeDraft.resolvedPreApproveAfterBuy },
+                        set: { tradeDraft.preApproveAfterBuy = $0 }
+                    ))
                 }
                 .padding(8)
             }
 
-            GroupBox("外盘 OKX 凭据与网络代理") {
-                VStack(alignment: .leading, spacing: 10) {
+            GroupBox("外盘 DEX 路由与聚合器") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        Picker("默认路由策略", selection: Binding(
+                            get: { tradeDraft.resolvedOuterProvider },
+                            set: { tradeDraft.defaultOuterProvider = $0 }
+                        )) {
+                            ForEach(OuterDexProvider.allCases) { provider in
+                                Text(provider.label).tag(provider)
+                            }
+                        }
+
+                        Picker("原生优先容差", selection: Binding(
+                            get: { tradeDraft.resolvedNativeDexToleranceBps },
+                            set: { tradeDraft.nativeDexToleranceBps = $0 }
+                        )) {
+                            Text("0%（严格最高价）").tag(0)
+                            Text("0.3%（推荐）").tag(30)
+                            Text("0.5%").tag(50)
+                            Text("1.0%").tag(100)
+                        }
+                        .frame(width: 210)
+                    }
+
+                    Toggle("启用 KyberSwap（免 Key 免费聚合器）参与并发比价（骨架）", isOn: Binding(
+                        get: { tradeDraft.resolvedKyberSwapEnabled },
+                        set: { tradeDraft.kyberSwapEnabled = $0 }
+                    ))
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("原生链上 DEX 直连清单（0 聚合费 · 逻辑待接入）")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("支持 V2 税币 + V3 多费率 + 2-hop 中转")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(NativeDexCatalogEntry.defaults) { entry in
+                            HStack(spacing: 8) {
+                                Text(entry.chainName)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .frame(width: 68, alignment: .leading)
+                                Text(entry.venues)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Spacer()
+                                Text("中转：\(entry.bridgeTokens)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+                        }
+                    }
+
+                    Divider()
+
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("OKX 凭据 .env 文件路径（读取 OKX_API_KEY / OKX_SECRET_KEY / OKX_PASSPHRASE）")
+                        Text("OKX 兜底聚合凭据 .env 文件路径（读取 OKX_API_KEY / OKX_SECRET_KEY / OKX_PASSPHRASE）")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
@@ -392,7 +479,7 @@ struct SettingsSheetView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("OKX 请求代理方式")
+                        Text("聚合器请求代理方式（OKX / KyberSwap 共用）")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                         Picker("", selection: $okxProxyMode) {
