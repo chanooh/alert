@@ -2,6 +2,7 @@ import { Interface, getAddress } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
 import { NATIVE } from './outer.mjs';
 import { minimumAfterSlippage } from './units.mjs';
+import { quoteReads } from './quote-reads.mjs';
 
 // https://github.com/aerodrome-finance/contracts#deployment
 const router='0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43',factory='0x420dd381b31aef6683db6b902084cb0ffece40da';
@@ -40,7 +41,8 @@ export class AerodromeClient {
     const paths=[];
     for(const stable of [false,true]) paths.push([[input,output,stable,factory]]);
     for(const bridge of [wrapped,usdc]) if(bridge!==input&&bridge!==output) for(const a of [false,true]) for(const b of [false,true]) paths.push([[input,bridge,a,factory],[bridge,output,b,factory]]);
-    const quotes=await Promise.all(paths.map(async path=>{try{const values=(await this.read('getAmountsOut',[amount,path]))[0];return values.length===path.length+1&&values[0]===amount&&values.at(-1)>0n?{path,output:values.at(-1)}:null}catch{return null}}));
+    const results=await quoteReads(this.pool,router,abi,'getAmountsOut',paths.map(path=>[amount,path]));
+    const quotes=results.map((row,i)=>row?.[0].length===paths[i].length+1&&row[0][0]===amount&&row[0].at(-1)>0n?{path:paths[i],output:row[0].at(-1)}:null);
     const best=quotes.filter(Boolean).sort((a,b)=>a.output>b.output?-1:a.output<b.output?1:0)[0];
     if(!best) throw new RuntimeError('DEX_UNAVAILABLE','No Aerodrome pool quote available');
     const min=minimumAfterSlippage(best.output,slippageBps),deadline=BigInt(Math.floor(Date.now()/1000)+300);

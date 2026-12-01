@@ -23,6 +23,7 @@ final class TradeCardViewModel: ObservableObject {
     @Published var useManualInput: Bool = false
     @Published var quickPasteText: String = ""
     @Published var quoteDisplay: String = "—"
+    @Published private var quoteCandidates: [OuterQuoteCandidate] = []
     @Published var sellPercentText: String = "50%"
     @Published var slippage: SlippagePreset = .fastZero
     @Published var gasPreset: GasPreset = .fast
@@ -256,52 +257,15 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var outerQuoteCandidates: [OuterQuoteCandidate] {
-        let nativeVenue = "原生 V2/V3 · ETH / BSC / Base / Arbitrum"
-        let nativeReady = outerProvider == .nativeDex && snapshot?.canExecute == true && routeMode == .outerDex
-        var rows: [OuterQuoteCandidate] = []
-        if outerProvider == .autoBest {
-            rows.append(OuterQuoteCandidate(id: "auto", provider: .autoBest, venueLabel: "原生 / OKX 自动选择",
-                outputDisplay: quoteDisplay == "—" ? "等待报价" : quoteDisplay, feeTag: "参考输出量",
-                statusText: "自动", isAvailable: snapshot?.canExecute == true, isRecommended: true))
+        let sources: [OuterDexProvider] = [.nativeDex, .kyberSwap, .okx]
+        return sources.compactMap { provider in
+            if provider == .kyberSwap && !currentTradeSettings.resolvedKyberSwapEnabled && outerProvider != .kyberSwap { return nil }
+            if let result = quoteCandidates.first(where: { $0.provider == provider }) { return result }
+            let active = outerProvider == .autoBest || outerProvider == provider
+            let status = active ? (quoteDisplay == "报价中…" ? quoteDisplay : "等待报价") : "未选用"
+            return OuterQuoteCandidate(id: provider.rawValue, provider: provider, venueLabel: provider.shortLabel,
+                outputDisplay: status, feeTag: provider.feeBadge, statusText: status, isAvailable: false)
         }
-        rows.append(contentsOf: [
-            OuterQuoteCandidate(
-                id: "native",
-                provider: .nativeDex,
-                venueLabel: nativeVenue,
-                outputDisplay: outerProvider == .nativeDex ? quoteDisplay : "切换原生 DEX 查看报价",
-                feeTag: "链上直连",
-                statusText: nativeReady ? "V2/V3 可用" : "V2/V3",
-                isAvailable: nativeReady
-            )
-        ])
-        if currentTradeSettings.resolvedKyberSwapEnabled || outerProvider == .kyberSwap {
-            rows.append(
-                OuterQuoteCandidate(
-                    id: "kyber",
-                    provider: .kyberSwap,
-                    venueLabel: "KyberSwap 聚合",
-                    outputDisplay: "待接入报价",
-                    feeTag: "待接入",
-                    statusText: "骨架",
-                    isAvailable: false
-                )
-            )
-        }
-        let okxReady = outerProvider == .okx && snapshot?.canExecute == true && routeMode == .outerDex
-        rows.append(
-            OuterQuoteCandidate(
-                id: "okx",
-                provider: .okx,
-                venueLabel: "OKX 聚合",
-                outputDisplay: okxReady ? (quoteDisplay == "—" ? "等待报价" : quoteDisplay) : "切换 OKX 查看报价",
-                feeTag: "已接入",
-                statusText: okxReady ? "实盘可用" : "待解析",
-                isAvailable: okxReady,
-                isRecommended: false
-            )
-        )
-        return rows
     }
 
     func selectOuterProvider(_ provider: OuterDexProvider) {
@@ -314,15 +278,11 @@ final class TradeCardViewModel: ObservableObject {
               canStartAnalysis, (side == .sell || validAmount), !isAnalyzing, let snapshot,
               snapshot.alertId == item.id, snapshot.chain == selectedChain,
               snapshot.route == routeMode, snapshot.canExecute, (side != .sell || snapshot.canSell) else { return false }
-        if routeMode == .outerDex && !outerProvider.isBackendWired { return false }
         if case .stub = snapshot.simulationState { return false }
         return true
     }
 
     var analysisState: TradeSimulationState {
-        if routeMode == .outerDex && !outerProvider.isBackendWired {
-            return .stub(note: "「\(outerProvider.shortLabel)」尚未接入，请切换 OKX")
-        }
         if !hasTrustedTrade {
             return .warning(note: routeMode == .innerCurve ? "请粘贴来源交易哈希（代币地址可留空）" : "请填写代币合约地址（CA）")
         }
@@ -637,6 +597,7 @@ final class TradeCardViewModel: ObservableObject {
 
     func scheduleQuote() {
         quoteTask?.cancel()
+        quoteCandidates = []
         guard let appState, routeMode == .outerDex, let snapshot, snapshot.canExecute else { quoteDisplay = "—"; return }
         let id = snapshot.analysisId
         let quoteSide = side
@@ -649,12 +610,16 @@ final class TradeCardViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let result = await appState.outerQuote(analysisId: id, side: quoteSide, amount: amount, slippage: currentSlippage)
             guard !Task.isCancelled, self.snapshot?.analysisId == id, self.routeMode == .outerDex, self.side == quoteSide else { return }
-            self.quoteDisplay = result
+            self.quoteDisplay = result.display
+            self.quoteCandidates = result.candidates
         }
     }
 
     func triggerAnalyze(refresh: Bool = false) {
         analysisTask?.cancel()
+        quoteTask?.cancel()
+        quoteCandidates = []
+        quoteDisplay = "—"
         analysisGeneration &+= 1
         let gen = analysisGeneration
         guard let appState, canStartAnalysis, let chain = selectedChain, let currentItem = effectiveItem else {

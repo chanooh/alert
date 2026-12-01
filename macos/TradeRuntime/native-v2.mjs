@@ -2,6 +2,7 @@ import { Interface, getAddress } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
 import { NATIVE } from './outer.mjs';
 import { minimumAfterSlippage } from './units.mjs';
+import { quoteReads } from './quote-reads.mjs';
 
 // Uniswap V2 deployments: https://developers.uniswap.org/docs/protocols/v2/deployments
 // Pancake V2 deployment additionally pinned in tttbot/FourMemeAgent/seller/core.mjs.
@@ -20,7 +21,7 @@ export const routerABI=new Interface([
 ]);
 const norm=x=>getAddress(x).toLowerCase();
 export class NativeV2Client {
-  constructor({pool}) { this.pool=pool; }
+  constructor({pool}) { this.pool=pool;this.identity=new Map(); }
   async read(to,name,args=[]) {
     const raw=await this.pool.call('eth_call',[{to,data:routerABI.encodeFunctionData(name,args)},'latest']);
     return routerABI.decodeFunctionResult(name,raw);
@@ -28,9 +29,16 @@ export class NativeV2Client {
   async chain(chainId) {
     const spec=registry[chainId];
     if(!spec) throw new RuntimeError('DEX_UNSUPPORTED_CHAIN','No verified native V2 deployment for this chain');
-    const [code,factory,wrapped]=await Promise.all([this.pool.call('eth_getCode',[spec.router,'latest']),this.read(spec.router,'factory'),this.read(spec.router,'WETH')]);
-    if(!code || /^0x0*$/i.test(code) || norm(factory[0])!==spec.factory || norm(wrapped[0])==='0x'+'00'.repeat(20)) throw new RuntimeError('DEX_RESPONSE_INVALID','Native V2 router identity does not match its factory');
-    return {dexTokenApproveAddress:spec.router,wrapped:norm(wrapped[0]),...spec};
+    if(!this.identity.has(chainId)) {
+      const check=(async()=>{
+        const [code,factory,wrapped]=await Promise.all([this.pool.call('eth_getCode',[spec.router,'latest']),this.read(spec.router,'factory'),this.read(spec.router,'WETH')]);
+        if(!code || /^0x0*$/i.test(code) || norm(factory[0])!==spec.factory || norm(wrapped[0])==='0x'+'00'.repeat(20)) throw new RuntimeError('DEX_RESPONSE_INVALID','Native V2 router identity does not match its factory');
+        return {dexTokenApproveAddress:spec.router,wrapped:norm(wrapped[0]),...spec};
+      })();
+      this.identity.set(chainId,check);
+      check.catch(()=>this.identity.delete(chainId));
+    }
+    return this.identity.get(chainId);
   }
   async approval({chainId,expectedSpender}) {
     const spec=await this.chain(chainId);
@@ -43,13 +51,12 @@ export class NativeV2Client {
     if(input===output || amount<=0n) throw new RuntimeError('INVALID_ARGUMENT','Native V2 assets or amount are invalid');
     const paths=[[input,output]];
     for(const bridge of new Set([spec.wrapped,...spec.bridges])) if(bridge!==input && bridge!==output) paths.push([input,bridge,output]);
-    const quotes=await Promise.all(paths.map(async path=>{
-      try {
-        const values=(await this.read(spec.router,'getAmountsOut',[amount,path]))[0];
-        if(values.length!==path.length || values[0]!==amount || values.at(-1)<=0n) return null;
-        return {path,output:values.at(-1)};
-      } catch {return null;}
-    }));
+    const results=await quoteReads(this.pool,spec.router,routerABI,'getAmountsOut',paths.map(path=>[amount,path]));
+    const quotes=results.map((row,i)=>{
+      const path=paths[i],values=row?.[0];
+      if(values?.length!==path.length || values[0]!==amount || values.at(-1)<=0n) return null;
+      return {path,output:values.at(-1)};
+    });
     const best=quotes.filter(Boolean).sort((a,b)=>a.output>b.output?-1:a.output<b.output?1:0)[0];
     if(!best) throw new RuntimeError('DEX_UNAVAILABLE','No native V2 pool quote available');
     const min=minimumAfterSlippage(best.output,slippageBps), deadline=BigInt(Math.floor(Date.now()/1000)+300);

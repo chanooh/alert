@@ -2,6 +2,7 @@ import { Interface, getAddress, solidityPacked } from 'ethers';
 import { RuntimeError } from './rpc.mjs';
 import { NATIVE } from './outer.mjs';
 import { minimumAfterSlippage } from './units.mjs';
+import { quoteReads } from './quote-reads.mjs';
 
 // Deployments from the Uniswap and PancakeSwap V3 official documentation.
 const registry={
@@ -11,7 +12,7 @@ const registry={
   42161:{name:'Uniswap V3',router:'0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45',quoter:'0x61ffe014ba17989e743c5f6cb21bf9697530b21e',factory:'0x1f98431c8ad98523631ae4a59f267346ea31f984',wrapped:'0x82af49447d8a07e3bd95bd0d56f35241523fbab1',bridges:['0xaf88d065e77c8cc2239327c5edb3a432268e5831'],fees:[100,500,3000,10000]}
 };
 const quoter=new Interface(['function quoteExactInput(bytes path,uint256 amountIn) returns(uint256,uint160[],uint32[],uint256)']);
-const common=['function factory() view returns(address)','function WETH9() view returns(address)','function unwrapWETH9(uint256,address) payable','function multicall(bytes[]) payable returns(bytes[])','function multicall(uint256,bytes[]) payable returns(bytes[])'];
+const common=['function factory() view returns(address)','function WETH9() view returns(address)','function unwrapWETH9(uint256,address) payable','function refundETH() payable','function multicall(bytes[]) payable returns(bytes[])','function multicall(uint256,bytes[]) payable returns(bytes[])'];
 const uni=new Interface([...common,'function exactInput((bytes path,address recipient,uint256 amountIn,uint256 amountOutMinimum)) payable returns(uint256)']);
 const pancake=new Interface([...common,'function exactInput((bytes path,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum)) payable returns(uint256)']);
 const norm=x=>getAddress(x).toLowerCase();
@@ -45,11 +46,8 @@ export class NativeV3Client {
     if(input===output || amount<=0n) throw new RuntimeError('INVALID_ARGUMENT','Native V3 assets or amount are invalid');
     const candidates=spec.fees.map(f=>packed([input,output],[f]));
     for(const bridge of new Set([spec.wrapped,...spec.bridges])) if(bridge!==input && bridge!==output) for(const a of spec.fees) for(const b of spec.fees) candidates.push(packed([input,bridge,output],[a,b]));
-    const quotes=await Promise.all(candidates.map(async path=>{try {
-      const data=quoter.encodeFunctionData('quoteExactInput',[path,amount]);
-      const result=quoter.decodeFunctionResult('quoteExactInput',await this.pool.call('eth_call',[{to:spec.quoter,data},'latest']));
-      return result[0]>0n?{path,output:result[0]}:null;
-    } catch { return null; }}));
+    const results=await quoteReads(this.pool,spec.quoter,quoter,'quoteExactInput',candidates.map(path=>[path,amount]));
+    const quotes=results.map((row,i)=>row?.[0]>0n?{path:candidates[i],output:row[0]}:null);
     const best=quotes.filter(Boolean).sort((a,b)=>a.output>b.output?-1:a.output<b.output?1:0)[0];
     if(!best) throw new RuntimeError('DEX_UNAVAILABLE','No native V3 pool quote available');
     const min=minimumAfterSlippage(best.output,slippageBps), deadline=BigInt(Math.floor(Date.now()/1000)+300), abi=spec.pancake?pancake:uni;
@@ -57,6 +55,7 @@ export class NativeV3Client {
     const args=spec.pancake?[best.path,recipient,deadline,amount,min]:[best.path,recipient,amount,min];
     const calls=[abi.encodeFunctionData('exactInput',[args])];
     if(target===NATIVE) calls.push(abi.encodeFunctionData('unwrapWETH9',[min,user]));
+    if(source===NATIVE) calls.push(abi.encodeFunctionData('refundETH'));
     const data=spec.pancake?abi.encodeFunctionData('multicall(bytes[])',[calls]):abi.encodeFunctionData('multicall(uint256,bytes[])',[deadline,calls]);
     return {to:spec.router,value:source===NATIVE?amount:0n,data,output:best.output.toString(),minOutput:min.toString(),outputDecimals:expectedOutputDecimals,outputSymbol:'',priceImpact:'',dexes:[spec.name],provider:'nativeV3'};
   }

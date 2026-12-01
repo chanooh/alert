@@ -3,7 +3,7 @@ import XCTest
 @testable import AlertCore
 
 final class LiveTradeEngineTests: XCTestCase {
-    func testSelectedOuterProviderIsSentToRuntime() async throws {
+    func testSelectedOuterProviderAndQuoteCandidatesReachApp() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -14,6 +14,7 @@ final class LiveTradeEngineTests: XCTestCase {
           id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
           case "$line" in
             *'"outerAnalyze"'*) printf '%s' "$line" > 'CAPTURE'; printf '{"id":"%s","ok":true,"result":{"analysisId":"fixture","token":"TOKEN","canExecute":true,"payment":{"kind":"native"}}}\n' "$id" ;;
+            *'"outerQuote"'*) printf '{"id":"%s","ok":true,"result":{"output":"1.234567","symbol":"USDC","source":"kyberSwap","candidates":[{"source":"nativeDex","output":"1.22"},{"source":"kyberSwap","output":"1.234567","symbol":"USDC"},{"source":"okx","error":"DEX_UNAVAILABLE"}]}}\n' "$id" ;;
             *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
           esac
         done
@@ -25,6 +26,8 @@ final class LiveTradeEngineTests: XCTestCase {
         var settings = TradeSettings(walletVaultDirectory: dir.path)
         settings.setProfile(ChainTradeProfile(rpcUrl: "https://example.invalid", quickAmounts: ["1"]), for: .bsc)
         settings.defaultOuterProvider = .nativeDex
+        settings.kyberSwapEnabled = false
+        settings.nativeDexToleranceBps = 50
         let trade = AlertTradeContext(chainId: 56, txHash: "", wallet: "", token: token, target: "", kind: "manual")
         let alert = AlertHistoryItem(id: "native", level: .info, title: "test", message: "", createdAt: 1, trade: trade)
         let result = await engine.analyze(alert: alert, chainOverride: .bsc, route: .outerDex, amountText: "1", settings: settings)
@@ -32,6 +35,12 @@ final class LiveTradeEngineTests: XCTestCase {
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: capture)) as? [String: Any])
         let params = try XCTUnwrap(payload["params"] as? [String: Any])
         XCTAssertEqual(params["provider"] as? String, "nativeDex")
+        XCTAssertEqual(params["kyberSwapEnabled"] as? Bool, false)
+        XCTAssertEqual(params["nativeDexToleranceBps"] as? Int, 50)
+        let preview = await engine.outerQuote(analysisId: "fixture", side: .buy, amount: "1", slippage: .fastZero, settings: settings)
+        XCTAssertEqual(preview.display, "预计 1.234567 USDC")
+        XCTAssertEqual(preview.candidates.first(where: \.isRecommended)?.provider, .kyberSwap)
+        XCTAssertEqual(preview.candidates.first(where: { $0.provider == .okx })?.isAvailable, false)
     }
 
     func testApprovalSettingsAndPostApprovalStatusReachApp() async throws {

@@ -5,7 +5,10 @@ import { RuntimeError } from './rpc.mjs';
 
 export class NativeDexClient {
   constructor({pool}) { this.clients={nativeV2:new NativeV2Client({pool}),nativeV3:new NativeV3Client({pool}),aerodrome:new AerodromeClient({pool})}; }
-  async chain(chainId) { return this.clients.nativeV2.chain(chainId); }
+  async chain(chainId) {
+    try { return await Promise.any(Object.values(this.clients).map(client=>client.chain(chainId))); }
+    catch { throw new RuntimeError('DEX_UNAVAILABLE','No native DEX deployment is available'); }
+  }
   async swap(params) {
     if(params.preferredProvider) {
       const client=this.clients[params.preferredProvider];

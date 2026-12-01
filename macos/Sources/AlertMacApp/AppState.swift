@@ -350,7 +350,7 @@ final class AppState: ObservableObject {
         await tradeEngine.releaseUnresolved(chainId: chainId, hash: hash, settings: config.trade)
     }
 
-    func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset) async -> String {
+    func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset) async -> OuterQuotePreview {
         await tradeEngine.outerQuote(analysisId:analysisId,side:side,amount:amount,slippage:slippage,settings:config.trade)
     }
 
@@ -421,7 +421,7 @@ final class AppState: ObservableObject {
         next.preApproveAfterBuy = preApproveAfterBuy
         config.trade = next
         configRepo.save(config)
-        showToast("已更新授权策略（后端逻辑待接入）")
+        showToast("已更新授权策略")
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

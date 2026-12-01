@@ -170,7 +170,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .autoBest: return "自动（原生 / OKX）"
+        case .autoBest: return "自动比价"
         case .nativeDex: return "仅原生 DEX（V2/V3）"
         case .kyberSwap: return "KyberSwap"
         case .okx: return "OKX 聚合"
@@ -190,18 +190,11 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
         switch self {
         case .autoBest: return "原生优先"
         case .nativeDex: return "0 聚合费"
-        case .kyberSwap: return "待接入"
+        case .kyberSwap: return "聚合"
         case .okx: return "兜底聚合"
         }
     }
 
-    /// Whether the backend execution path is wired in the current runtime.
-    public var isBackendWired: Bool {
-        switch self {
-        case .okx, .autoBest, .nativeDex: return true
-        case .kyberSwap: return false
-        }
-    }
 }
 
 public enum ApprovalMode: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -253,6 +246,16 @@ public struct OuterQuoteCandidate: Identifiable, Equatable, Sendable {
         self.statusText = statusText
         self.isAvailable = isAvailable
         self.isRecommended = isRecommended
+    }
+}
+
+public struct OuterQuotePreview: Sendable {
+    public let display: String
+    public let candidates: [OuterQuoteCandidate]
+
+    public init(_ display: String, candidates: [OuterQuoteCandidate] = []) {
+        self.display = display
+        self.candidates = candidates
     }
 }
 

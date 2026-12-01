@@ -404,13 +404,6 @@ struct QuickTradeCardView: View {
                                 HStack(spacing: 4) {
                                     Text(provider.shortLabel)
                                         .font(.system(size: 11, weight: active ? .bold : .medium))
-                                    if !provider.isBackendWired {
-                                        Text("骨架")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .background(Color.secondary.opacity(0.18), in: Capsule())
-                                    }
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -465,6 +458,7 @@ struct QuickTradeCardView: View {
                                 .foregroundStyle(candidate.isAvailable ? .primary : .secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                                .help(candidate.outputDisplay)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
@@ -481,7 +475,7 @@ struct QuickTradeCardView: View {
                 }
             }
 
-            Text("自动模式比较原生 DEX 与 OKX 的预计输出量，未折算 Gas。Base 包含 Aerodrome V2；税币实际到手量可能低于报价，V3 通常不支持转账税。")
+            Text("报价未折算 Gas 或转账税。KyberSwap 100% 滑点的链上最低输出为 1 个最小单位。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }

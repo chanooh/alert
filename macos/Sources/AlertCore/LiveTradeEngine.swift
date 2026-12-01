@@ -59,7 +59,8 @@ public actor LiveTradeEngine: TradeEngine {
             try await ensureInitialized(settings)
             let data = try await worker.call(method: "holdingQuote", params: ["chainId": chainId, "token": token,
                 "credentialsFile": settings.outerCredentialsFile ?? "", "proxy": settings.outerProxyURL ?? "", "provider": settings.resolvedOuterProvider.rawValue,
-                "nativeDexToleranceBps": settings.resolvedNativeDexToleranceBps], timeout: .seconds(30))
+                "nativeDexToleranceBps": settings.resolvedNativeDexToleranceBps,
+                "kyberSwapEnabled": settings.resolvedKyberSwapEnabled], timeout: .seconds(30))
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let output = result["output"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
             let symbol = settings.chainNativeSymbol(chainId: chainId)
@@ -68,18 +69,35 @@ public actor LiveTradeEngine: TradeEngine {
         } catch { return "估值不可用（余额、网络或报价失败）" }
     }
 
-    public func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String {
+    public func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> OuterQuotePreview {
         do {
             try await ensureInitialized(settings)
             let bps: Int
             switch slippage { case .fastZero: bps = 10_000; case .pct10: bps = 1_000; case .pct20: bps = 2_000; case .pct35: bps = 3_500 }
             let data = try await worker.call(method: "outerQuote", params: ["analysisId":analysisId,"side":side == .buy ? "buy" : "sell","amount":amount,"slippageBps":bps])
-            guard let row = try JSONSerialization.jsonObject(with:data) as? [String:Any], let output = row["output"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
-            let symbol = row["symbol"] as? String ?? ""
-            let impact = row["priceImpact"] as? String ?? ""
-            let dexes = (row["dexes"] as? [String] ?? []).joined(separator:", ")
-            return "预计 \(output) \(symbol) · 冲击 \(impact.isEmpty ? "未知" : impact + "%") · \(dexes.isEmpty ? "路由未知" : dexes)"
-        } catch { return "报价不可用：\(error.localizedDescription)" }
+            guard let row = try JSONSerialization.jsonObject(with:data) as? [String:Any], let display = Self.formatOuterQuote(row) else { throw TradeProcess.WorkerError.invalidResponse }
+            let selected = row["source"] as? String
+            let candidates = (row["candidates"] as? [[String: Any]] ?? []).compactMap { candidate -> OuterQuoteCandidate? in
+                guard let source = candidate["source"] as? String, let provider = OuterDexProvider(rawValue: source) else { return nil }
+                let quote = Self.formatOuterQuote(candidate)
+                let status = candidate["error"] as? String == "DEX_UNSUPPORTED_CHAIN" ? "未支持此链" : "暂无报价"
+                return OuterQuoteCandidate(id: source, provider: provider, venueLabel: provider.shortLabel,
+                    outputDisplay: quote ?? status, feeTag: provider.feeBadge, statusText: quote == nil ? status : "已报价",
+                    isAvailable: quote != nil, isRecommended: selected == source && quote != nil)
+            }
+            return OuterQuotePreview(display, candidates: candidates)
+        } catch { return OuterQuotePreview("报价不可用：\(error.localizedDescription)") }
+    }
+
+    private static func formatOuterQuote(_ row: [String: Any]) -> String? {
+        guard let output = row["output"] as? String else { return nil }
+        let symbol = row["symbol"] as? String ?? ""
+        let impact = row["priceImpact"] as? String ?? ""
+        let dexes = (row["dexes"] as? [String] ?? []).joined(separator: ", ")
+        var parts = ["预计 \(output)" + (symbol.isEmpty ? "" : " \(symbol)")]
+        if !impact.isEmpty { parts.append("冲击 \(impact)%") }
+        if !dexes.isEmpty { parts.append(dexes) }
+        return parts.joined(separator: " · ")
     }
 
     public func inspectUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> UnresolvedInspection {
@@ -155,6 +173,7 @@ public actor LiveTradeEngine: TradeEngine {
                 params["proxy"] = (settings.outerProxyURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 params["provider"] = settings.resolvedOuterProvider.rawValue
                 params["nativeDexToleranceBps"] = settings.resolvedNativeDexToleranceBps
+                params["kyberSwapEnabled"] = settings.resolvedKyberSwapEnabled
             }
             let data = try await worker.call(method: route == .outerDex ? "outerAnalyze" : "analyze", params: params)
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],

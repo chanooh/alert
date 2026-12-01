@@ -30,3 +30,16 @@ test('auto keeps Aerodrome selected during post-approval re-quote',async()=>{
   await client.chain(8453);assert.equal((await client.swap({chainId:8453})).provider,'aerodrome');
   await client.swap({chainId:8453,preferredProvider:'aerodrome'});assert.equal(preferred,'aerodrome');
 });
+
+test('auto compares three sources and reports the unavailable source without hiding other quotes',async()=>{
+  const {native,okx}=setup();
+  const kyber={chain:okx.chain,swap:async({preview})=>{assert.equal(preview,true);return {output:'1010',to:okxRouter}}};
+  const client=new AutoDexClient({native,okx,kyber});
+  let q=await client.swap({chainId:8453,preview:true});
+  assert.equal(q.source,'kyberSwap');
+  assert.deepEqual(q.candidates.map(x=>x.source),['nativeDex','kyberSwap','okx']);
+  kyber.swap=async()=>{throw Error('rate limited')};
+  q=await client.swap({chainId:8453,preview:true});
+  assert.equal(q.source,'nativeDex');
+  assert.equal(q.candidates.find(x=>x.source==='kyberSwap').error,'DEX_UNAVAILABLE');
+});

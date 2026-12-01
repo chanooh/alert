@@ -411,7 +411,7 @@ struct SettingsSheetView: View {
                         .frame(width: 210)
                     }
 
-                    Toggle("启用 KyberSwap 参与并发比价（待接入）", isOn: Binding(
+                    Toggle("KyberSwap 参与自动比价", isOn: Binding(
                         get: { tradeDraft.resolvedKyberSwapEnabled },
                         set: { tradeDraft.kyberSwapEnabled = $0 }
                     ))
