@@ -1,0 +1,366 @@
+import Foundation
+
+/// Bridges the verified notification and the local EVM worker. Private keys
+/// never cross this boundary.
+public actor LiveTradeEngine: TradeEngine {
+    private struct ChainConfig: Equatable, Sendable {
+        let chainId: Int
+        let urls: [String]
+    }
+    private struct Config: Equatable, Sendable {
+        let vaultDirectory: String
+        let chains: [ChainConfig]
+    }
+    private struct Analysis: Sendable {
+        let id: String
+        let alertId: String
+        let sourceTx: String
+        let chainId: Int
+        let token: String
+        let canExecute: Bool
+        let route: TradeRouteMode
+    }
+
+    private let worker: TradeProcess
+    private let registryURL: URL
+    private var initializedConfig: Config?
+    private var initTask: Task<Void, Error>?
+    private var initConfig: Config?
+    private var initID: UUID?
+    private var analyses: [String: Analysis] = [:]
+
+    public init(executable: URL? = nil, script: URL? = nil, registryURL: URL? = nil) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let resource = Bundle.main.resourceURL?.appendingPathComponent("TradeRuntime", isDirectory: true)
+        let runtimeScript = resource?.appendingPathComponent("index.mjs")
+        let runtimeNode = resource?.appendingPathComponent("node")
+        let sourceScript = home.appendingPathComponent("Documents/ChatGPT/alert/macos/TradeRuntime/index.mjs")
+        let fm = FileManager.default
+        let nvmDir = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        let versions = (try? fm.contentsOfDirectory(atPath: nvmDir.path)) ?? []
+        let nvmNodes = versions.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
+            .map { nvmDir.appendingPathComponent("\($0)/bin/node") }
+        let sourceNodes = [URL(fileURLWithPath: "/opt/homebrew/bin/node"), URL(fileURLWithPath: "/usr/local/bin/node")] + nvmNodes
+        self.registryURL = registryURL ?? home.appendingPathComponent("projects/tttbot/WalletMonitor/runtime.json")
+        let resolvedScript = script ?? (runtimeScript.flatMap { fm.isReadableFile(atPath: $0.path) ? $0 : nil } ?? sourceScript)
+        let resolvedNode = executable ?? (runtimeNode.flatMap { fm.isExecutableFile(atPath: $0.path) ? $0 : nil }
+                                         ?? sourceNodes.first { fm.isExecutableFile(atPath: $0.path) }
+                                         ?? URL(fileURLWithPath: "/usr/bin/false"))
+        worker = TradeProcess(executable: resolvedNode, script: resolvedScript)
+    }
+
+    public func prepare(settings: TradeSettings) async {
+        try? await ensureInitialized(settings)
+    }
+
+    public func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> String {
+        do {
+            try await ensureInitialized(settings)
+            let bps: Int
+            switch slippage { case .fastZero: bps = 10_000; case .pct10: bps = 1_000; case .pct20: bps = 2_000; case .pct35: bps = 3_500 }
+            let data = try await worker.call(method: "outerQuote", params: ["analysisId":analysisId,"side":side == .buy ? "buy" : "sell","amount":amount,"slippageBps":bps])
+            guard let row = try JSONSerialization.jsonObject(with:data) as? [String:Any], let output = row["output"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
+            let symbol = row["symbol"] as? String ?? ""
+            let impact = row["priceImpact"] as? String ?? ""
+            let dexes = (row["dexes"] as? [String] ?? []).joined(separator:", ")
+            return "预计 \(output) \(symbol) · 冲击 \(impact.isEmpty ? "未知" : impact + "%") · \(dexes.isEmpty ? "路由未知" : dexes)"
+        } catch { return "报价不可用：\(error.localizedDescription)" }
+    }
+
+    public func inspectUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> UnresolvedInspection {
+        do {
+            try await ensureInitialized(settings)
+            let data = try await worker.call(method: "inspectUnresolved", params: ["chainId": chainId, "txHash": hash])
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let nonce = row["nonce"] as? Int, let latest = row["latestNonce"] as? Int,
+                  let pending = row["pendingNonce"] as? Int else { throw TradeProcess.WorkerError.invalidResponse }
+            let allowed = row["canRelease"] as? Bool == true
+            return .init(summary: "交易 nonce \(nonce)，链上 latest \(latest)，pending \(pending)。" + (allowed ? "当前节点未发现交易。" : "交易或 nonce 已可见，不能解除。"), canRelease: allowed)
+        } catch { return .init(summary: error.localizedDescription, canRelease: false) }
+    }
+
+    public func releaseUnresolved(chainId: Int, hash: String, settings: TradeSettings) async -> String {
+        do {
+            try await ensureInitialized(settings)
+            _ = try await worker.call(method: "releaseUnresolved", params: ["chainId": chainId, "txHash": hash, "confirmed": true])
+            return "已解除本地阻塞，原交易记录仍保留。"
+        } catch { return "解除失败：\(error.localizedDescription)" }
+    }
+
+    public func walletBalance(chain: TradeChain, chainId: Int?, paymentToken: String, paymentSymbol: String, settings: TradeSettings) async -> String {
+        guard chain.isEvm else { return "暂不支持此链余额" }
+        guard let id = chain == .custom ? chainId : chain.chainId else { return "请先选择链" }
+        let nativeSymbol = chain == .custom ? (settings.customChain(id: id)?.nativeSymbol ?? "原生币") : chain.nativeSymbol
+        do {
+            try await ensureInitialized(settings)
+            var params: [String: Any] = ["chainId": id]
+            if !paymentToken.isEmpty { params["token"] = paymentToken }
+            let data = try await worker.call(method: "balance", params: params)
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let native = result["native"] as? [String: Any] else { return "余额查询失败" }
+            let nativeDisplay = (native["amount"] as? String).map { "\($0) \(nativeSymbol)" } ?? "原生币查询失败"
+            guard !paymentToken.isEmpty else { return nativeDisplay }
+            let payment = result["payment"] as? [String: Any]
+            let assetSymbol = paymentSymbol.isEmpty ? AlertTextParser.abbreviate(paymentToken) : paymentSymbol
+            let paymentDisplay = (payment?["amount"] as? String).map { "\($0) \(assetSymbol)" } ?? "付款币查询失败"
+            return "\(paymentDisplay) · Gas \(nativeDisplay)"
+        } catch {
+            return "余额查询失败（检查钱包与 RPC）"
+        }
+    }
+
+    public func analyze(alert: AlertHistoryItem, chainOverride: TradeChain?, route: TradeRouteMode,
+                        amountText: String, paymentToken: String = "", settings: TradeSettings) async -> TradeAnalysisSnapshot {
+        guard let trade = alert.trade else {
+            return unavailable(alert: alert, chain: chainOverride ?? .custom, route: route,
+                               reason: "此通知没有可用的结构化 EVM 买入信息")
+        }
+        let knownChain = TradeChain.from(chainId: trade.chainId)
+        let selectedChain = knownChain ?? (settings.customChain(id: trade.chainId) == nil ? nil : .custom)
+        guard let chain = selectedChain else {
+            return unavailable(alert: alert, chain: .custom, route: route,
+                               reason: "链 \(trade.chainId) 尚未配置，请先添加链和 RPC")
+        }
+        guard chainOverride == nil || chainOverride == chain else {
+            return unavailable(alert: alert, chain: chain, route: route, reason: "通知的链 ID 与当前选择不一致")
+        }
+        do {
+            try await ensureInitialized(settings)
+            var params: [String: Any] = ["chainId": trade.chainId, "token": trade.token]
+            if route == .innerCurve { params["txHash"] = trade.txHash; params["wallet"] = trade.wallet }
+            if route == .outerDex && !paymentToken.isEmpty { params["paymentToken"] = paymentToken }
+            if route == .outerDex {
+                params["credentialsFile"] = (settings.outerCredentialsFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                params["proxy"] = (settings.outerProxyURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let data = try await worker.call(method: route == .outerDex ? "outerAnalyze" : "analyze", params: params)
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let analysisID = result["analysisId"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
+            let token = result["token"] as? String ?? ""
+            let executable = result["canExecute"] as? Bool == true
+            let reasons = (result["reasons"] as? [String] ?? []).joined(separator: "; ")
+            let payment = result["payment"] as? [String: Any]
+            let paymentKind = payment?["kind"] as? String
+            let paymentToken = payment?["token"] as? String ?? ""
+            let customSymbol = settings.customChain(id: trade.chainId)?.nativeSymbol
+            let symbol = payment?["symbol"] as? String ?? (paymentKind == "erc20" ? paymentToken : (customSymbol ?? chain.nativeSymbol))
+            let sourceTx = result["sourceTxHash"] as? String ?? trade.txHash
+            analyses[analysisID] = Analysis(id: analysisID, alertId: alert.id, sourceTx: sourceTx.lowercased(), chainId: trade.chainId,
+                                           token: token.lowercased(), canExecute: executable, route: route)
+            let evidence = (result["evidence"] as? [String] ?? []).joined(separator: " · ")
+            let inferredRoles = result["inferredRoles"] as? [String: [Int]]
+            let inferredNested = result["inferredNested"] as? Bool == true
+            let inferredFee = result["inferredFeeRatio"] as? [String: String]
+            let catalog = (result["catalogMatches"] as? [[String: Any]] ?? []).flatMap { match -> [TradeParamDiff] in
+                let signature = match["signature"] as? String ?? ""
+                return (match["args"] as? [[String: Any]] ?? []).enumerated().map { index, argument in
+                    let name = argument["name"] as? String ?? "arg\(index)"
+                    let type = argument["type"] as? String ?? ""
+                    let replacement: String
+                    if inferredNested { replacement = "结构内参数按推断替换" }
+                    else if inferredRoles?["recipient"]?.contains(index) == true { replacement = "替换为主钱包" }
+                    else if inferredRoles?["amount"]?.contains(index) == true { replacement = inferredFee == nil ? "替换为买入金额" : "按原交易金额与总付款的比例估算" }
+                    else if inferredRoles?["minimum"]?.contains(index) == true { replacement = "按滑点设置最小接收量" }
+                    else if inferredRoles?["deadline"]?.contains(index) == true { replacement = "交易时更新为当前时间 + 300 秒" }
+                    else if inferredRoles?["token"]?.contains(index) == true { replacement = "目标代币" }
+                    else { replacement = inferredRoles == nil ? "仅解码，未推断替换值" : "保留原参数" }
+                    return TradeParamDiff(name: "\(name) (\(type))", original: String(describing: argument["value"] ?? "—"), replaced: "\(replacement) · \(signature)")
+                }
+            }
+            let assetChanges = (result["assetChanges"] as? [[String: Any]] ?? []).map { change in
+                TradeParamDiff(name: "发送者代币净变化", original: "\(change["asset"] as? String ?? "—"): \(change["amount"] as? String ?? "—")（原始单位）", replaced: "收据 Transfer 统计")
+            }
+            let referenceLabel = result["sourceReference"] as? String == "ordinary-buy" ? "参考买入" : "原交易"
+            return TradeAnalysisSnapshot(alertId: alert.id, analysisId: analysisID, chain: chain, route: route, sourceTxHash: sourceTx,
+                tokenAddress: token, paymentSymbol: symbol, paymentToken: paymentToken,
+                targetContract: result["entry"] as? String ?? trade.target,
+                methodLabel: result["method"] as? String ?? result["protocol"] as? String ?? "未识别",
+                selector: result["selector"] as? String ?? "—",
+                originalSpendDisplay: (result["sourceSpend"] as? String).map { "\(referenceLabel) \($0) \(symbol)" } ?? "—",
+                walletBalanceDisplay: result["walletBalance"] as? String ?? "待查询",
+                walletAddressDisplay: result["account"] as? String ?? "主钱包已加载",
+                simulationState: executable ? .ready(note: route == .outerDex ? "点击后获取实时路由并模拟交易" : "预解析完成，点击后将模拟实际买入") : .warning(note: reasons.isEmpty ? "当前交易无法构造买入" : reasons),
+                paramDiffs: catalog + assetChanges + (evidence.isEmpty ? [] : [TradeParamDiff(name: "解析依据", original: evidence, replaced: "结合实际交易核对")]),
+                calldataPreview: (result["sourceCalldata"] as? String).map { "\(referenceLabel) Calldata（非买入预览）：\($0)" } ?? "", canExecute: executable,
+                canSell: route == .outerDex ? executable : result["canSell"] as? Bool == true)
+        } catch {
+            return unavailable(alert: alert, chain: chain, route: route, reason: error.localizedDescription)
+        }
+    }
+
+    public func execute(_ request: TradeExecutionRequest, settings: TradeSettings) async -> TradeExecutionStatus {
+        do {
+            try await ensureInitialized(settings)
+            guard let analysis = analyses[request.analysisId], analysis.alertId == request.alertId, analysis.canExecute,
+                  analysis.sourceTx == request.sourceTxHash.lowercased(),
+                  analysis.token == request.tokenAddress.lowercased(), analysis.route == request.route,
+                  analysis.chainId == (request.chainId ?? request.chain.chainId) else {
+                return .failed(reason: "交易信息已变化，请重新解析后再买入")
+            }
+            let slippage: Int
+            switch request.slippage {
+            case .fastZero: slippage = 10_000
+            case .pct10: slippage = 1_000
+            case .pct20: slippage = 2_000
+            case .pct35: slippage = 3_500
+            }
+            let multiplier: Int
+            switch request.gas {
+            case .standard: multiplier = 10_000
+            case .fast: multiplier = 13_000
+            case .turbo: multiplier = 18_000
+            }
+            let data = try await worker.call(method: "execute", params: ["analysisId": analysis.id,
+                "amount": request.amountOrPercent, "side": request.side == .buy ? "buy" : "sell", "slippageBps": slippage, "gasMultiplierBps": multiplier], timeout: .seconds(1500))
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let status = result["status"] as? String, let hash = result["txHash"] as? String else {
+                throw TradeProcess.WorkerError.invalidResponse
+            }
+            let link = request.chain.explorerTxPrefix.isEmpty ? "" : request.chain.explorerTxPrefix + hash
+            if result["stage"] as? String == "approval" {
+                return .failed(reason: "授权交易\(status == "pending" ? "等待确认" : status == "reverted" ? "已回滚" : "状态未知")，尚未广播买入：\(hash)")
+            }
+            switch status {
+            case "confirmed":
+                let asset = result["assetReceived"] as? [String: Any]
+                guard request.side == .sell || asset?["status"] as? String == "received" else {
+                    return .failed(reason: "交易已确认，但目标代币\(asset?["status"] as? String == "zero" ? "到账为零" : "到账未核实")：\(hash)")
+                }
+                return .confirmed(txHash: hash, explorerUrl: link)
+            case "pending": return .submitted(txHash: hash, explorerUrl: link)
+            case "broadcast_unknown": return .failed(reason: "广播结果未知，请先查询交易 \(hash)")
+            case "reverted": return .failed(reason: "交易已回滚：\(hash)")
+            default: return .failed(reason: "交易状态未确认：\(hash)")
+            }
+        } catch { return .failed(reason: error.localizedDescription) }
+    }
+
+    public func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? {
+        do {
+            try await ensureInitialized(settings)
+            let data = try await worker.call(method: "status", params: ["chainId": chainId, "txHash": txHash])
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let status = result["status"] as? String else { return nil }
+            let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
+            let link = prefix.isEmpty ? "" : prefix + txHash
+            switch status {
+            case "pending": return .submitted(txHash: txHash, explorerUrl: link)
+            case "confirmed":
+                let asset = result["assetReceived"] as? [String: Any]
+                guard result["kind"] as? String == "sell" || asset?["status"] as? String == "received" else {
+                    return .failed(reason: "交易已确认，但目标代币到账未核实：\(txHash)")
+                }
+                return .confirmed(txHash: txHash, explorerUrl: link)
+            case "reverted": return .failed(reason: "交易已回滚：\(txHash)")
+            default: return nil
+            }
+        } catch { return nil }
+    }
+
+    public func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] {
+        do {
+            try await ensureInitialized(settings)
+            let data = try await worker.call(method: "intents", params: ["chainId": chainId])
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = result["intents"] as? [[String: Any]] else { return [] }
+            return entries.reversed().compactMap { entry in
+                guard let hash = entry["txHash"] as? String, let asset = entry["token"] as? String,
+                      asset.lowercased() == token.lowercased(), let status = entry["status"] as? String,
+                      let kind = entry["kind"] as? String else { return nil }
+                let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
+                let url = prefix.isEmpty ? "" : prefix + hash
+                let state: TradeExecutionStatus
+                switch status {
+                case "confirmed":
+                    if kind == "approval" || kind == "sell" || (entry["assetReceived"] as? [String: Any])?["status"] as? String == "received" {
+                        state = .confirmed(txHash: hash, explorerUrl: url)
+                    } else { state = .failed(reason: "交易已确认，但目标代币到账未核实：\(hash)") }
+                case "pending": state = .submitted(txHash: hash, explorerUrl: url)
+                case "reverted": state = .failed(reason: "交易已回滚：\(hash)")
+                default: state = .failed(reason: "广播结果未知，请先查询：\(hash)")
+                }
+                return TradeHistoryRecord(txHash: hash, kind: kind, amount: entry["amount"] as? String ?? "", status: state)
+            }
+        } catch { return [] }
+    }
+
+    private func unavailable(alert: AlertHistoryItem, chain: TradeChain, route: TradeRouteMode, reason: String) -> TradeAnalysisSnapshot {
+        TradeAnalysisSnapshot(alertId: alert.id, chain: chain, route: route,
+                              sourceTxHash: alert.trade?.txHash ?? "", tokenAddress: alert.trade?.token ?? "",
+                              simulationState: .warning(note: reason), canExecute: false)
+    }
+
+    private func ensureInitialized(_ settings: TradeSettings) async throws {
+        let config = try configuration(settings)
+        if initializedConfig == config, await worker.isRunning() { return }
+        if let task = initTask, let inFlightConfig = initConfig, let inFlightID = initID {
+            do {
+                try await task.value
+                finishInitialization(id: inFlightID, config: inFlightConfig, succeeded: true)
+            } catch {
+                finishInitialization(id: inFlightID, config: inFlightConfig, succeeded: false)
+                if inFlightConfig == config { throw error }
+            }
+            if inFlightConfig == config { return }
+            return try await ensureInitialized(settings)
+        }
+        let chainData: [[String: Any]] = config.chains.map { ["chainId": $0.chainId, "rpcUrls": $0.urls] }
+        let task = Task { [worker] in
+            _ = try await worker.call(method: "init", params: ["chains": chainData, "vaultDirectory": config.vaultDirectory], timeout: .seconds(30))
+        }
+        let id = UUID()
+        initID = id
+        initTask = task
+        initConfig = config
+        do {
+            try await task.value
+            finishInitialization(id: id, config: config, succeeded: true)
+        } catch {
+            finishInitialization(id: id, config: config, succeeded: false)
+            throw error
+        }
+    }
+
+    private func finishInitialization(id: UUID, config: Config, succeeded: Bool) {
+        guard initID == id else { return }
+        initializedConfig = succeeded ? config : nil
+        analyses.removeAll()
+        initTask = nil
+        initConfig = nil
+        initID = nil
+    }
+
+    private func configuration(_ settings: TradeSettings) throws -> Config {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let defaultVault = home.appendingPathComponent("projects/tttbot/WalletVault/private").path
+        let supplied = settings.walletVaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
+        var urlsByID: [Int: [String]] = [:]
+        if let data = try? Data(contentsOf: registryURL),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let rows = object["chains"] as? [[String: Any]] {
+            for row in rows {
+                guard let id = row["chainId"] as? Int, let nodes = row["endpoints"] as? [[String: Any]] else { continue }
+                urlsByID[id] = nodes.compactMap { $0["url"] as? String }
+            }
+        }
+        func splitURLs(_ value: String) -> [String] {
+            value.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        for chain in TradeChain.allCases {
+            guard let id = chain.chainId else { continue }
+            let preferred = splitURLs(settings.profile(for: chain).rpcUrl)
+            let all = preferred + (urlsByID[id] ?? [])
+            urlsByID[id] = Array(NSOrderedSet(array: all)) as? [String] ?? all
+        }
+        for custom in settings.customChains ?? [] where custom.chainId > 0 && TradeChain.from(chainId: custom.chainId) == nil {
+            urlsByID[custom.chainId] = splitURLs(custom.rpcUrl)
+        }
+        let chains = urlsByID.keys.sorted().compactMap { id -> ChainConfig? in
+            guard let urls = urlsByID[id], !urls.isEmpty else { return nil }
+            return ChainConfig(chainId: id, urls: urls)
+        }
+        guard !chains.isEmpty else { throw TradeProcess.WorkerError.unavailable("没有配置任何 EVM RPC") }
+        return Config(vaultDirectory: vault, chains: chains)
+    }
+}

@@ -1,0 +1,212 @@
+import Foundation
+import XCTest
+@testable import AlertCore
+
+final class AlertCoreTests: XCTestCase {
+    func testServerTradeSignatureAndHistory() throws {
+        let trade = AlertTradeContext(chainId: 33002, txHash: "0x" + String(repeating: "a", count: 64),
+            wallet: "0x" + String(repeating: "b", count: 40), token: "0x" + String(repeating: "c", count: 40), target: "", kind: "curve-candidate")
+        let signature = "3b0baa563069d161883ee2e207511a88dd5b091843d5b938b0ec6eab62910c8b"
+        let event = SignedAlertEvent(id: "id", deviceId: "device", level: .warning, title: "title",
+            message: "message", createdAt: 1, signature: signature, trade: trade)
+        let wire = try JSONEncoder().encode(event)
+        let decoded = try XCTUnwrap(AlertVerifier.decodeAndVerify(payload: wire, expectedDeviceId: "device", secret: "secret", nowMillis: 1))
+        XCTAssertEqual(decoded.trade, trade)
+        let changed = AlertTradeContext(chainId: 56, txHash: trade.txHash, wallet: trade.wallet, token: trade.token, target: trade.target, kind: trade.kind)
+        let altered = SignedAlertEvent(id: "id", deviceId: "device", level: .warning, title: "title",
+            message: "message", createdAt: 1, signature: signature, trade: changed)
+        XCTAssertFalse(AlertVerifier.verify(altered, expectedDeviceId: "device", secret: "secret", nowMillis: 1))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("history.json")
+        XCTAssertEqual(HistoryStore(fileUrl: path).recordIfNew(event)?.trade, trade)
+        XCTAssertEqual(HistoryStore(fileUrl: path).list().first?.trade, trade)
+        XCTAssertEqual(TradeChain.from(chainId: 33002), .zero)
+    }
+    func testHmacSignAndVerifyWithWindow() {
+        let now: Int64 = 1_750_000_000_000
+        let secret = "test-hmac-secret"
+        let signed = AlertVerifier.sign(
+            id: "evt-1",
+            deviceId: "dev-mac",
+            level: .urgent,
+            title: "Launch",
+            message: "Token live",
+            createdAt: now - 30_000,
+            secret: secret
+        )
+
+        XCTAssertTrue(AlertVerifier.verify(signed, expectedDeviceId: "dev-mac", secret: secret, nowMillis: now))
+        XCTAssertFalse(AlertVerifier.verify(signed, expectedDeviceId: "other-dev", secret: secret, nowMillis: now))
+        XCTAssertFalse(AlertVerifier.verify(signed, expectedDeviceId: "dev-mac", secret: "wrong", nowMillis: now))
+
+        let expired = AlertVerifier.sign(
+            id: "evt-2",
+            deviceId: "dev-mac",
+            level: .info,
+            title: "Old",
+            message: "Expired",
+            createdAt: now - AlertVerifier.maxDeliveryAgeMs - 1,
+            secret: secret
+        )
+        XCTAssertFalse(AlertVerifier.verify(expired, expectedDeviceId: "dev-mac", secret: secret, nowMillis: now))
+
+        let future = AlertVerifier.sign(
+            id: "evt-3",
+            deviceId: "dev-mac",
+            level: .info,
+            title: "Future",
+            message: "Skew",
+            createdAt: now + AlertVerifier.maxFutureSkewMs + 1,
+            secret: secret
+        )
+        XCTAssertFalse(AlertVerifier.verify(future, expectedDeviceId: "dev-mac", secret: secret, nowMillis: now))
+    }
+
+    func testMqttPacketCodecStreamAndRemainingLength() throws {
+        // Test CONNECT / SUBSCRIBE / PUBACK encoding shape
+        let connect = MqttPacketCodec.encodeConnect(
+            clientId: "alert-mac-1",
+            username: "u",
+            password: "p",
+            keepAliveSeconds: 60,
+            cleanSession: true
+        )
+        XCTAssertEqual(connect.first, 0x10)
+
+        let sub = MqttPacketCodec.encodeSubscribe(packetId: 7, topic: "alert/dev1/events", qos: 1)
+        XCTAssertEqual(sub.first, 0x82)
+
+        let puback = MqttPacketCodec.encodePubAck(packetId: 42)
+        XCTAssertEqual(Array(puback), [0x40, 0x02, 0x00, 0x2A])
+
+        // Build a stream with CONNACK + SUBACK + QoS1 PUBLISH (>127 bytes to test multi-byte remaining length) + PINGRESP
+        let payload = Data(repeating: 0x41, count: 160) // "AAA..."
+        let topic = Data("alert/dev1/events".utf8)
+        var publishBody = Data()
+        publishBody.append(contentsOf: [UInt8(topic.count >> 8), UInt8(topic.count & 0xFF)])
+        publishBody.append(topic)
+        publishBody.append(contentsOf: [0x00, 0x09]) // packetId = 9
+        publishBody.append(payload)
+
+        var publishPacket = Data([0x32]) // PUBLISH, QoS 1
+        publishPacket.append(MqttPacketCodec.encodeRemainingLength(publishBody.count))
+        publishPacket.append(publishBody)
+
+        let stream = Data([0x20, 0x02, 0x00, 0x00]) // CONNACK ok
+            + Data([0x90, 0x03, 0x00, 0x07, 0x01])  // SUBACK id=7 qos=1
+            + publishPacket
+            + Data([0xD0, 0x00])                    // PINGRESP
+
+        // Feed byte-by-byte to verify partial packet handling
+        var buffer = Data()
+        var decoded: [MqttInboundPacket] = []
+        for byte in stream {
+            buffer.append(byte)
+            let batch = try MqttPacketCodec.decodePackets(from: &buffer)
+            decoded.append(contentsOf: batch)
+        }
+
+        XCTAssertTrue(buffer.isEmpty)
+        XCTAssertEqual(decoded.count, 4)
+        XCTAssertEqual(decoded[0], .connAck(sessionPresent: false, returnCode: 0))
+        XCTAssertEqual(decoded[1], .subAck(packetId: 7, returnCodes: [1]))
+        XCTAssertEqual(decoded[2], .publish(topic: "alert/dev1/events", payload: payload, qos: 1, packetId: 9))
+        XCTAssertEqual(decoded[3], .pingResp)
+    }
+
+    func testEntityExtractionAndFiltering() {
+        let tx = "0x" + String(repeating: "1234abcd", count: 8)
+        let addr = "0x" + String(repeating: "deadbeef", count: 5)
+        let sol = "So11111111111111111111111111111111111111112"
+        let plainHash = String(repeating: "abcdef0123456789", count: 4)
+        let text = "买入成功：https://bscscan.com/tx/\(tx)。\nCA: \(addr)\nSOL: \(sol)\nHash: \(plainHash)"
+
+        let entities = AlertTextParser.extractEntities(from: text)
+        XCTAssertTrue(entities.contains { $0.kind == .url && $0.value == "https://bscscan.com/tx/\(tx)" })
+        XCTAssertTrue(entities.contains { $0.kind == .evmTx && $0.value == tx })
+        XCTAssertTrue(entities.contains { $0.kind == .evmAddress && $0.value == addr })
+        XCTAssertTrue(entities.contains { $0.kind == .solanaAddress && $0.value == sol })
+        XCTAssertFalse(entities.contains { $0.value == plainHash })
+    }
+
+    func testHistoryStoreDedupCleanupAndRestore() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("alert-mac-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let file = tempDir.appendingPathComponent("history.json")
+        let store = HistoryStore(fileUrl: file)
+        let now: Int64 = 1_750_000_000_000
+
+        let e1 = AlertVerifier.sign(id: "e1", deviceId: "d", level: .info, title: "Info", message: "m1", createdAt: now - 1000, secret: "s")
+        let e2 = AlertVerifier.sign(id: "e2", deviceId: "d", level: .urgent, title: "Urgent", message: "m2", createdAt: now, secret: "s")
+
+        XCTAssertNotNil(store.recordIfNew(e1))
+        XCTAssertNil(store.recordIfNew(e1)) // Retry must be deduplicated
+        XCTAssertNotNil(store.recordIfNew(e2))
+
+        let removed = store.clearMatching(preset: .infoOnly, nowMillis: now)
+        XCTAssertEqual(removed.count, 1)
+        XCTAssertEqual(store.list().count, 1)
+
+        store.restore(removed)
+        XCTAssertEqual(store.list().count, 2)
+
+        // Reload from disk keeps dedup state
+        let reloaded = HistoryStore(fileUrl: file)
+        XCTAssertNil(reloaded.recordIfNew(e1))
+        XCTAssertEqual(reloaded.list().count, 2)
+    }
+
+    func testTemporaryMuteExpiration() {
+        let now: Int64 = 10_000_000
+        let active = AppConfig(silentMode: false, muteUntilMillis: now + 30 * 60_000)
+        XCTAssertTrue(active.isEffectivelySilent(nowMillis: now))
+        XCTAssertEqual(AlertTextParser.formatRemainingMute(active.remainingMuteMillis(nowMillis: now)), "30 分钟")
+        XCTAssertFalse(active.isEffectivelySilent(nowMillis: now + 30 * 60_000 + 1))
+    }
+
+    func testTradeChainInferenceAndStubAnalysis() async {
+        let tx = "0x" + String(repeating: "1234abcd", count: 8)
+        let ca = "0x" + String(repeating: "deadbeef", count: 5)
+        let item = AlertHistoryItem(
+            id: "wm-1",
+            level: .warning,
+            title: "WalletMonitor · curve-buy",
+            message: "bsc · curve-buy · 未最终确认\nFour.meme V2\n资产 \(ca)\nhttps://bscscan.com/tx/\(tx)",
+            createdAt: 1_750_000_000_000
+        )
+
+        XCTAssertEqual(TradeChain.infer(from: item.message), .bsc)
+        let engine = StubTradeEngine()
+        let snapshot = await engine.analyze(
+            alert: item,
+            chainOverride: nil,
+            route: .innerCurve,
+            amountText: "0.2",
+            settings: TradeSettings()
+        )
+        XCTAssertEqual(snapshot.chain, .bsc)
+        XCTAssertEqual(snapshot.sourceTxHash, tx)
+        XCTAssertEqual(snapshot.tokenAddress, ca)
+        XCTAssertTrue(snapshot.methodLabel.contains("Four.meme"))
+    }
+
+    func testLocalEncryptedSecretStoreRoundTrip() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("alert-secret-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let file = tempDir.appendingPathComponent("secrets.enc.json")
+        let key = tempDir.appendingPathComponent(".secrets.key")
+
+        let store = KeychainStore(fileUrl: file, keyUrl: key)
+        store.set(.mqttPassword, value: "pwd-123")
+        store.set(.deviceHmacSecret, value: "hmac-xyz")
+
+        let reloaded = KeychainStore(fileUrl: file, keyUrl: key)
+        XCTAssertEqual(reloaded.get(.mqttPassword), "pwd-123")
+        XCTAssertEqual(reloaded.get(.deviceHmacSecret), "hmac-xyz")
+
+        let rawFile = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        XCTAssertFalse(rawFile.contains("pwd-123"))
+        XCTAssertFalse(rawFile.contains("hmac-xyz"))
+    }
+}
