@@ -445,6 +445,17 @@ test('outer buy and percentage sell use same journal, simulation and exact appro
   } finally {ctx.cleanup()}
 });
 
+test('auto execution does not swap if the selected spender changes after approval',async()=>{
+  const pool=fixture(),ctx=await setup(pool);let quotes=0;
+  const dex={swap:async()=>({provider:'okx',spender:++quotes===1?entry:source,to:entry,data:'0x12345678',value:0n}),approval:async()=>entry};
+  try {
+    await assert.rejects(ctx.runtime.executeOuter({chainId:777,plan:{token,tokenDecimals:18,paymentToken:NATIVE,paymentDecimals:18,spender:entry,provider:'autoBest'},dex},
+      {amount:'25%',side:'sell',slippageBps:10000,gasMultiplierBps:13000,intentId:'route-change'}),{code:'DEX_RESPONSE_INVALID'});
+    assert.equal(pool.sends.length,1);
+    assert.equal(erc20.parseTransaction({data:pool.sends[0].data}).name,'approve');
+  } finally {ctx.cleanup()}
+});
+
 test('outer quote uses exact buy amount and sell percentage without signing', async () => {
   const pool=fixture(), seen=[];
   const api={chain:async()=>({dexTokenApproveAddress:entry}), swap:async p=>(seen.push(p),{output:'1234567',outputDecimals:6,outputSymbol:'USD',priceImpact:'0.2',dexes:['DEX']})};

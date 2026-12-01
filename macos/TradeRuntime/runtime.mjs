@@ -11,6 +11,7 @@ import { OuterDexClient, NATIVE } from './outer.mjs';
 import { fourBuy, fourSell } from './fourclassic.mjs';
 import { flapSwap } from './flap.mjs';
 import { NativeDexClient } from './native-dex.mjs';
+import { AutoDexClient } from './auto-dex.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const hex = n => `0x${BigInt(n).toString(16)}`;
@@ -94,7 +95,7 @@ export class TradeRuntime {
     this.analyses.set(analysisId, { ...result, chainId: params.chainId });
     return { analysisId, account: this.address, ...result.public };
   }
-  async outerAnalyze({chainId, token, paymentToken, credentialsFile, proxy, provider='autoBest'} = {}) {
+  async outerAnalyze({chainId, token, paymentToken, credentialsFile, proxy, provider='autoBest', nativeDexToleranceBps=30} = {}) {
     const pool = this.pool(chainId);
     let asset, payment;
     try { asset = getAddress(token).toLowerCase(); payment = paymentToken ? getAddress(paymentToken).toLowerCase() : NATIVE; }
@@ -103,7 +104,8 @@ export class TradeRuntime {
     if(!['autoBest','okx','nativeDex'].includes(provider)) throw new RuntimeError('UNSUPPORTED_ROUTE','Selected DEX provider is unavailable');
     const config = JSON.stringify([credentialsFile || '',proxy || '']);
     if (provider!=='nativeDex' && (!this.outer || this.outerConfig !== config)) { this.outer = this.createOuter({...(credentialsFile ? {envPath:credentialsFile} : {}), ...(proxy ? {proxy} : {})}); this.outerConfig = config; }
-    const outer = provider==='nativeDex' ? new NativeDexClient({pool}) : this.outer;
+    const native = provider!=='okx' ? new NativeDexClient({pool}) : null;
+    const outer = provider==='nativeDex' ? native : provider==='autoBest' ? new AutoDexClient({native,okx:this.outer,toleranceBps:nativeDexToleranceBps}) : this.outer;
     const [chain, code, decimals] = await Promise.all([outer.chain(chainId), pool.call('eth_getCode', [asset, 'latest']), this.readUint(pool, asset, 'decimals', [])]);
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('INVALID_ARGUMENT', 'Target token has no contract code');
     let paymentDecimals = this.nativeDecimals.get(chainId), paymentSymbol;
@@ -113,9 +115,9 @@ export class TradeRuntime {
     }
     const id = randomUUID();
     this.analyses.set(id, {chainId, outer:true, dex:outer, plan:{token:asset, tokenDecimals:Number(decimals), paymentToken:payment,
-      paymentDecimals, spender:chain.dexTokenApproveAddress, provider:provider==='nativeDex'?'nativeDex':'okx'}});
+      paymentDecimals, spender:chain.dexTokenApproveAddress, provider}});
     return {analysisId:id, account:this.address, token:asset, payment:{kind:payment === NATIVE ? 'native' : 'erc20',token:payment === NATIVE ? '' : payment,...(paymentSymbol?{symbol:paymentSymbol}:{})},
-      protocol:provider==='nativeDex'?'链上原生 V2/V3':'OKX 聚合', method:'外盘兑换', canExecute:true};
+      protocol:provider==='nativeDex'?'链上原生 V2/V3':provider==='autoBest'?'原生 DEX / OKX 自动比价':'OKX 聚合', method:'外盘兑换', canExecute:true};
   }
   async balance({ chainId, token } = {}) {
     const pool = this.pool(chainId);
@@ -150,8 +152,8 @@ export class TradeRuntime {
       expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals});
     return {output:formatUnitsExact(BigInt(quote.output),quote.outputDecimals),symbol:quote.outputSymbol,priceImpact:quote.priceImpact,dexes:quote.dexes};
   }
-  async holdingQuote({chainId,token,credentialsFile,proxy,provider='autoBest'} = {}) {
-    const analysis=await this.outerAnalyze({chainId,token,credentialsFile,proxy,provider});
+  async holdingQuote({chainId,token,credentialsFile,proxy,provider='autoBest',nativeDexToleranceBps=30} = {}) {
+    const analysis=await this.outerAnalyze({chainId,token,credentialsFile,proxy,provider,nativeDexToleranceBps});
     try { return await this.outerQuote({analysisId:analysis.analysisId,side:'sell',amount:'100%',slippageBps:10000}); }
     finally { this.analyses.delete(analysis.analysisId); }
   }
@@ -702,13 +704,14 @@ export class TradeRuntime {
     if (from===NATIVE) {
       if (BigInt(await pool.call('eth_getBalance',[this.address,'pending']))<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient native balance');
     } else if (await this.readUint(pool,from,'balanceOf',[this.address])<units) throw new RuntimeError('INSUFFICIENT_BALANCE','Insufficient token balance');
-    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:plan.provider==='nativeDex'?'Native DEX':'OKX',route:'outer'};
+    const intent={intentId,token:plan.token,amount,payment:{kind:plan.paymentToken===NATIVE?'native':'erc20',token:plan.paymentToken},entry:plan.provider==='nativeDex'?'Native DEX':plan.provider==='autoBest'?'Auto DEX':'OKX',route:'outer'};
     const approvalTxHashes=[];
     const quoteParams={chainId,from,to,amount:units,wallet:this.address,slippageBps,
       expectedInputDecimals:side==='buy'?plan.paymentDecimals:plan.tokenDecimals,expectedOutputDecimals:side==='buy'?plan.tokenDecimals:plan.paymentDecimals};
     const initialTrade=await dex.swap(quoteParams);
-    const selectedProvider=plan.provider==='nativeDex'?initialTrade.provider:undefined;
-    const selectedSpender=plan.provider==='nativeDex'?initialTrade.to:plan.spender;
+    const adaptive=plan.provider==='nativeDex'||plan.provider==='autoBest';
+    const selectedProvider=adaptive?initialTrade.provider:undefined;
+    const selectedSpender=plan.provider==='nativeDex'?initialTrade.to:plan.provider==='autoBest'?initialTrade.spender:plan.spender;
     if (from!==NATIVE) {
       const spender=await dex.approval({chainId,token:from,amount:units,expectedSpender:selectedSpender,provider:selectedProvider});
       const allowance=await this.readUint(pool,from,'allowance',[this.address,spender]);
@@ -726,7 +729,8 @@ export class TradeRuntime {
       }
     }
     const trade=from===NATIVE?initialTrade:await dex.swap({...quoteParams,preferredProvider:selectedProvider});
-    if(plan.provider==='nativeDex' && (trade.provider!==selectedProvider || trade.to.toLowerCase()!==selectedSpender.toLowerCase())) throw new RuntimeError('DEX_RESPONSE_INVALID','Native route changed after approval');
+    const nextSpender=plan.provider==='nativeDex'?trade.to:plan.provider==='autoBest'?trade.spender:plan.spender;
+    if(adaptive && (trade.provider!==selectedProvider || nextSpender.toLowerCase()!==selectedSpender.toLowerCase())) throw new RuntimeError('DEX_RESPONSE_INVALID','Route changed after approval');
     const code=await pool.call('eth_getCode',[trade.to,'latest']);
     if (!code || /^0x0*$/i.test(code)) throw new RuntimeError('DEX_RESPONSE_INVALID','Swap router has no contract code');
     await this.simulate(pool,trade);

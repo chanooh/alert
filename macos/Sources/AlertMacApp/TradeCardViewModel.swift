@@ -258,7 +258,13 @@ final class TradeCardViewModel: ObservableObject {
     var outerQuoteCandidates: [OuterQuoteCandidate] {
         let nativeVenue = "原生 V2/V3 · ETH / BSC / Base / Arbitrum"
         let nativeReady = outerProvider == .nativeDex && snapshot?.canExecute == true && routeMode == .outerDex
-        var rows: [OuterQuoteCandidate] = [
+        var rows: [OuterQuoteCandidate] = []
+        if outerProvider == .autoBest {
+            rows.append(OuterQuoteCandidate(id: "auto", provider: .autoBest, venueLabel: "原生 / OKX 自动选择",
+                outputDisplay: quoteDisplay == "—" ? "等待报价" : quoteDisplay, feeTag: "参考输出量",
+                statusText: "自动", isAvailable: snapshot?.canExecute == true, isRecommended: true))
+        }
+        rows.append(contentsOf: [
             OuterQuoteCandidate(
                 id: "native",
                 provider: .nativeDex,
@@ -268,7 +274,7 @@ final class TradeCardViewModel: ObservableObject {
                 statusText: nativeReady ? "V2/V3 可用" : "V2/V3",
                 isAvailable: nativeReady
             )
-        ]
+        ])
         if currentTradeSettings.resolvedKyberSwapEnabled || outerProvider == .kyberSwap {
             rows.append(
                 OuterQuoteCandidate(
@@ -282,7 +288,7 @@ final class TradeCardViewModel: ObservableObject {
                 )
             )
         }
-        let okxReady = outerProvider != .nativeDex && outerProvider != .kyberSwap && snapshot?.canExecute == true && routeMode == .outerDex
+        let okxReady = outerProvider == .okx && snapshot?.canExecute == true && routeMode == .outerDex
         rows.append(
             OuterQuoteCandidate(
                 id: "okx",

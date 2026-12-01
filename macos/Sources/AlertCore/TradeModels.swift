@@ -170,7 +170,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
 
     public var label: String {
         switch self {
-        case .autoBest: return "自动（目前仅 OKX）"
+        case .autoBest: return "自动（原生 / OKX）"
         case .nativeDex: return "仅原生 DEX（V2/V3）"
         case .kyberSwap: return "KyberSwap"
         case .okx: return "OKX 聚合"
@@ -179,7 +179,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
 
     public var shortLabel: String {
         switch self {
-        case .autoBest: return "自动（仅 OKX）"
+        case .autoBest: return "自动比价"
         case .nativeDex: return "原生 DEX"
         case .kyberSwap: return "KyberSwap"
         case .okx: return "OKX"
@@ -188,7 +188,7 @@ public enum OuterDexProvider: String, Codable, CaseIterable, Identifiable, Senda
 
     public var feeBadge: String {
         switch self {
-        case .autoBest: return "暂仅 OKX"
+        case .autoBest: return "原生优先"
         case .nativeDex: return "0 聚合费"
         case .kyberSwap: return "待接入"
         case .okx: return "兜底聚合"

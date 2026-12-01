@@ -481,7 +481,7 @@ struct QuickTradeCardView: View {
                 }
             }
 
-            Text("原生模式比价 V2/V3；自动模式仅使用 OKX，尚未进行多源比价。税币实际到手量可能低于报价，V3 通常不支持转账税。")
+            Text("自动模式比较原生 V2/V3 与 OKX 的预计输出量，未折算 Gas。税币实际到手量可能低于报价，V3 通常不支持转账税。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }

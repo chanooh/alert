@@ -58,7 +58,8 @@ public actor LiveTradeEngine: TradeEngine {
         do {
             try await ensureInitialized(settings)
             let data = try await worker.call(method: "holdingQuote", params: ["chainId": chainId, "token": token,
-                "credentialsFile": settings.outerCredentialsFile ?? "", "proxy": settings.outerProxyURL ?? "", "provider": settings.resolvedOuterProvider.rawValue], timeout: .seconds(30))
+                "credentialsFile": settings.outerCredentialsFile ?? "", "proxy": settings.outerProxyURL ?? "", "provider": settings.resolvedOuterProvider.rawValue,
+                "nativeDexToleranceBps": settings.resolvedNativeDexToleranceBps], timeout: .seconds(30))
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let output = result["output"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
             let symbol = settings.chainNativeSymbol(chainId: chainId)
@@ -153,6 +154,7 @@ public actor LiveTradeEngine: TradeEngine {
                 params["credentialsFile"] = (settings.outerCredentialsFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 params["proxy"] = (settings.outerProxyURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 params["provider"] = settings.resolvedOuterProvider.rawValue
+                params["nativeDexToleranceBps"] = settings.resolvedNativeDexToleranceBps
             }
             let data = try await worker.call(method: route == .outerDex ? "outerAnalyze" : "analyze", params: params)
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
