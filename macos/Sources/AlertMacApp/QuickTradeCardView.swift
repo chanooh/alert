@@ -37,7 +37,7 @@ struct QuickTradeCardView: View {
                     Image(systemName: "dollarsign.circle")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    Text("付款代币：\(vm.paymentToken) · 授权不足时将自动发起授权")
+                    Text("付款代币：\(vm.paymentToken)" + (vm.selectedChain == .solana ? "" : " · 授权不足时将自动发起授权"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -47,7 +47,12 @@ struct QuickTradeCardView: View {
             }
 
             if vm.routeMode == .outerDex {
-                outerRoutingSection
+                if vm.selectedChain == .solana {
+                    Label("Jupiter", systemImage: "arrow.triangle.swap")
+                        .font(.system(size: 11, weight: .semibold))
+                } else {
+                    outerRoutingSection
+                }
 
                 HStack(spacing: 8) {
                     TextField("付款 / 收款代币合约（留空为原生币）", text: $vm.outerPaymentToken)
@@ -346,7 +351,7 @@ struct QuickTradeCardView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     TextField(
-                        vm.routeMode == .innerCurve ? "代币合约 CA（可留空，由原交易自动推导）" : "代币合约 CA（0x...）",
+                        vm.selectedChain == .solana ? "代币 Mint" : vm.routeMode == .innerCurve ? "代币合约 CA（可留空，由原交易自动推导）" : "代币合约 CA（0x...）",
                         text: $vm.manualToken
                     )
                     .textFieldStyle(.roundedBorder)
@@ -367,7 +372,7 @@ struct QuickTradeCardView: View {
 
                 if vm.routeMode == .innerCurve {
                     HStack(spacing: 8) {
-                        TextField("来源交易 TxHash（0x...）", text: $vm.manualTxHash)
+                        TextField(vm.selectedChain == .solana ? "来源交易签名" : "来源交易 TxHash（0x...）", text: $vm.manualTxHash)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12, design: .monospaced))
                             .onChange(of: vm.manualTxHash) { _, _ in vm.triggerAnalyze() }

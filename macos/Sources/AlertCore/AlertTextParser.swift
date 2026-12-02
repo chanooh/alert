@@ -183,6 +183,27 @@ public enum AlertTextParser {
                                     preferredTransaction: preferred(labeled(labeledTxRegex), transactions))
     }
 
+    public static func solanaTradeInputCandidates(from text: String) -> TradeInputCandidates {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var seen = Set<String>()
+        let values = base58Regex.matches(in: text, range: range).compactMap { match -> String? in
+            guard let r = Range(match.range, in: text) else { return nil }
+            let value = String(text[r])
+            return seen.insert(value).inserted ? value : nil
+        }
+        let tokens = values.filter { TradeManualInput.isBase58($0, bytes: 32) }
+        let signatures = values.filter { TradeManualInput.isBase58($0, bytes: 64) }
+        func preferred(_ labels: String, _ values: [String]) -> String? {
+            let tagged = values.filter { value in
+                let pattern = "(?i:\\b(?:\(labels))\\b|/(?:\(labels))/|代币(?:地址)?|交易签名)\\s*[:：=#]?\\s*" + value
+                return text.range(of: pattern, options: .regularExpression) != nil
+            }
+            return tagged.count == 1 ? tagged[0] : tagged.isEmpty && values.count == 1 ? values[0] : nil
+        }
+        return TradeInputCandidates(tokenAddresses: tokens, transactionHashes: signatures,
+            preferredToken: preferred("mint|token|ca", tokens), preferredTransaction: preferred("tx|signature|transaction", signatures))
+    }
+
     private static func looksLikeSolanaBase58(_ value: String) -> Bool {
         guard (32...44).contains(value.count) || (64...90).contains(value.count) else { return false }
         var hasDigit = false

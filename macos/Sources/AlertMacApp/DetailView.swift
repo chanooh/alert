@@ -68,11 +68,12 @@ struct DetailView: View {
                         ForEach(entities) { entity in
                             EntityRowView(
                                 entity: entity,
-                                onOpenTradeDesk: (entity.kind == .evmAddress || entity.kind == .evmTx) ? {
-                                    let inferredId = item.trade?.chainId
+                                onOpenTradeDesk: entity.kind != .url ? {
+                                    let isSolana = entity.kind == .solanaAddress || entity.kind == .solanaTx
+                                    let inferredId = isSolana ? TradeChain.solanaTradeId : item.trade?.chainId
                                         ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
                                         ?? 56
-                                    if entity.kind == .evmTx {
+                                    if entity.kind == .evmTx || entity.kind == .solanaTx {
                                         appState.openTradeDesk(chainId: inferredId, route: .innerCurve, side: .buy, token: "", txHash: entity.value)
                                     } else {
                                         appState.openTradeDesk(chainId: inferredId, route: .outerDex, side: .buy, token: entity.value)

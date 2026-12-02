@@ -3,6 +3,46 @@ import XCTest
 @testable import AlertCore
 
 final class LiveTradeEngineTests: XCTestCase {
+    func testSolanaUsesIndependentWorkerAndPreservesBase58Case() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("worker.sh")
+        let mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        let signature = String(repeating: "1", count: 64)
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"solana:init"'*) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+            *'"solana:analyze"'*) printf '{"id":"%s","ok":true,"result":{"analysisId":"fixture","token":"MINT","sourceTxHash":"","canExecute":true,"payment":{"kind":"native","symbol":"SOL"}}}\n' "$id" ;;
+            *'"solana:quote"'*) printf '{"id":"%s","ok":true,"result":{"output":"1.2","symbol":"USDC","dexes":["Jupiter"]}}\n' "$id" ;;
+            *'"solana:execute"'*) printf '{"id":"%s","ok":true,"result":{"status":"confirmed","txHash":"SIGNATURE","assetReceived":{"status":"received"}}}\n' "$id" ;;
+            *) exit 1 ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "MINT", with: mint).replacingOccurrences(of: "SIGNATURE", with: signature)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: dir)
+        let id = TradeChain.solanaTradeId
+        let settings = TradeSettings(walletVaultDirectory: dir.path)
+        let trade = try XCTUnwrap(TradeManualInput.context(chainId: id, route: .outerDex, token: mint, txHash: ""))
+        let item = AlertHistoryItem(id: "solana", level: .info, title: "SOL", message: "", createdAt: 1, trade: trade)
+        let analyzed = await engine.analyze(alert: item, chainOverride: .solana, route: .outerDex, amountText: "0.1", settings: settings)
+        XCTAssertEqual(analyzed.tokenAddress, mint)
+        let quote = await engine.outerQuote(analysisId: analyzed.analysisId, side: .buy, amount: "0.1", slippage: .fastZero, settings: settings)
+        XCTAssertTrue(quote.display.contains("1.2 USDC"))
+        let request = TradeExecutionRequest(alertId: item.id, chain: .solana, route: .outerDex, side: .buy, amountOrPercent: "0.1", slippage: .fastZero, gas: .fast,
+            sourceTxHash: "", tokenAddress: mint, analysisId: analyzed.analysisId)
+        let result = await engine.execute(request, settings: settings)
+        XCTAssertEqual(result, .confirmed(txHash: signature, explorerUrl: "https://solscan.io/tx/" + signature))
+        XCTAssertEqual(TradeQuickPasteParser.parse("https://solscan.io/token/" + mint).token, mint)
+        XCTAssertEqual(TradeQuickPasteParser.parse(signature).txHash, signature)
+        var watched = settings
+        watched.upsertWatchedHolding(chainId: id, token: mint)
+        XCTAssertEqual(watched.watchedHoldings?.first?.token, mint)
+    }
+
     func testSelectedOuterProviderAndQuoteCandidatesReachApp() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

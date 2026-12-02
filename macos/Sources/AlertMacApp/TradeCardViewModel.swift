@@ -126,7 +126,9 @@ final class TradeCardViewModel: ObservableObject {
         guard let item = boundAlert, !standaloneMode else {
             return TradeInputCandidates(tokenAddresses: [], transactionHashes: [], preferredToken: nil, preferredTransaction: nil)
         }
-        return AlertTextParser.tradeInputCandidates(from: "\(item.title)\n\(item.message)")
+        let text = "\(item.title)\n\(item.message)"
+        return (selectedChain ?? TradeChain.infer(from: text)) == .solana
+            ? AlertTextParser.solanaTradeInputCandidates(from: text) : AlertTextParser.tradeInputCandidates(from: text)
     }
 
     var activeChainId: Int? {
@@ -134,7 +136,7 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var evmBuiltInChains: [TradeChain] {
-        TradeChain.allCases.filter { $0.isEvm && $0 != .custom }
+        TradeChain.allCases.filter { $0 != .custom }
     }
 
     var activeQuickAmounts: [String] {
@@ -175,7 +177,7 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var hasPaymentAssetAmounts: Bool {
-        let key = paymentToken.lowercased()
+        let key = TradeChain.normalizedIdentifier(paymentToken, chainId: activeChainId ?? 0)
         guard !key.isEmpty else { return false }
         if selectedChain == .custom, let id = selectedCustomChainID {
             return !(currentTradeSettings.customChain(id: id)?.assetQuickAmounts?[key]?.isEmpty ?? true)
@@ -199,7 +201,7 @@ final class TradeCardViewModel: ObservableObject {
     var canSwitchToOuterFallback: Bool {
         guard routeMode == .innerCurve else { return false }
         let ca = effectiveTokenAddress
-        guard ca.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil else { return false }
+        guard let id = activeChainId, TradeManualInput.validToken(ca, chainId: id) else { return false }
         if side == .sell, let snap = snapshot, !snap.canSell { return true }
         if let snap = snapshot, !snap.canExecute { return true }
         return false
@@ -244,7 +246,7 @@ final class TradeCardViewModel: ObservableObject {
     }
 
     var canStartAnalysis: Bool {
-        hasTrustedTrade && selectedChain?.isEvm == true
+        hasTrustedTrade && selectedChain != nil
             && (selectedChain != .custom || (selectedCustomChainID == effectiveItem?.trade?.chainId
                 && selectedCustomChainID.flatMap { currentTradeSettings.customChain(id: $0) } != nil))
     }
@@ -364,10 +366,12 @@ final class TradeCardViewModel: ObservableObject {
         quickPasteText = raw
         let parsed = TradeQuickPasteParser.parse(raw)
         guard parsed.token != nil || parsed.txHash != nil else { return }
-        if let inferredChain = parsed.chain, inferredChain.isEvm {
+        if let inferredChain = parsed.chain {
+            let changedChain = selectedChain != inferredChain
             selectedChain = inferredChain
             selectedCustomChainID = nil
-            if amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if changedChain { outerPaymentToken = "" }
+            if changedChain || amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 amountText = currentTradeSettings.profile(for: inferredChain).quickAmounts.first ?? "0.1"
             }
         }
@@ -523,6 +527,8 @@ final class TradeCardViewModel: ObservableObject {
         unresolvedHash = ""
         unresolvedResult = nil
 
+        selectedChain = boundAlert?.trade.flatMap { TradeChain.from(chainId: $0.chainId) }
+            ?? boundAlert.flatMap { TradeChain.infer(from: "\($0.title)\n\($0.message)") }
         let detected = detectedInputs
         manualToken = detected.preferredToken ?? ""
         manualTxHash = detected.preferredTransaction ?? ""
@@ -542,7 +548,7 @@ final class TradeCardViewModel: ObservableObject {
             }
         } else if let item = boundAlert {
             let inferred = TradeChain.infer(from: "\(item.title)\n\(item.message)")
-            selectedChain = (inferred?.isEvm == true) ? inferred : .bsc
+            selectedChain = inferred ?? .bsc
         }
         amountText = activeQuickAmounts.first ?? "0.1"
         refreshBalance()
@@ -800,11 +806,11 @@ final class TradeCardViewModel: ObservableObject {
             guard self.boundAlert?.id == alertID else { return }
             let existingHashes = Set(self.executions.compactMap { rec -> String? in
                 switch rec.status {
-                case .submitted(let h, _), .confirmed(let h, _), .confirmedWithNotice(let h, _, _): return h.lowercased()
+                case .submitted(let h, _), .confirmed(let h, _), .confirmedWithNotice(let h, _, _): return TradeChain.normalizedIdentifier(h, chainId: chainID)
                 default: return nil
                 }
             })
-            for record in history.prefix(12) where !existingHashes.contains(record.txHash.lowercased()) {
+            for record in history.prefix(12) where !existingHashes.contains(TradeChain.normalizedIdentifier(record.txHash, chainId: chainID)) {
                 let id = UUID()
                 let title = record.kind == "approval" ? "历史授权" : record.kind == "sell" ? "历史卖出" : "历史买入"
                 self.executions.append(TradeExecutionRecord(id: id, chainId: chainID, description: "\(title) · \(record.amount)", status: record.status))

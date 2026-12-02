@@ -45,7 +45,7 @@ struct TradeDeskView: View {
     @State private var watchedBalances: [String: String] = [:]
 
     private var evmChainChoices: [(id: Int, name: String)] {
-        var rows: [(Int, String)] = TradeChain.allCases.filter { $0.isEvm && $0 != .custom }.compactMap { c in
+        var rows: [(Int, String)] = TradeChain.allCases.filter { $0 != .custom }.compactMap { c in
             guard let id = c.chainId else { return nil }
             return (id, c.displayName)
         }
@@ -56,9 +56,9 @@ struct TradeDeskView: View {
     }
 
     private var watchedOnlyItems: [WatchedTokenItem] {
-        let existingKeys = Set(appState.portfolio.holdings.map { "\($0.chainId):\($0.token.lowercased())" })
+        let existingKeys = Set(appState.portfolio.holdings.map(\.id))
         return (appState.config.trade.watchedHoldings ?? []).filter { item in
-            if existingKeys.contains("\(item.chainId):\(item.token.lowercased())") { return false }
+            if existingKeys.contains(item.id) { return false }
             if let cid = chainFilterId, item.chainId != cid { return false }
             return true
         }
@@ -79,7 +79,7 @@ struct TradeDeskView: View {
             case .all: return true
             case .pending: return order.isUnresolved
             case .confirmed: return order.status == "confirmed"
-            case .issue: return ["reverted", "abandoned", "replaced"].contains(order.status)
+            case .issue: return ["reverted", "abandoned", "replaced", "expired"].contains(order.status)
             }
         }
     }
@@ -386,7 +386,7 @@ struct TradeDeskView: View {
                 .labelsHidden()
                 .frame(width: 105)
 
-                TextField("粘贴外部买入的代币 CA（0x...）", text: $watchTokenInput)
+                TextField("粘贴代币 CA 或 Mint", text: $watchTokenInput)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5, design: .monospaced))
 
@@ -397,8 +397,8 @@ struct TradeDeskView: View {
 
                 Button("加入") {
                     let ca = watchTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard ca.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil else {
-                        watchError = "请输入有效的 0x 代币合约地址"
+                    guard TradeManualInput.validToken(ca, chainId: watchChainId) else {
+                        watchError = "请输入有效的代币合约地址或 Mint"
                         return
                     }
                     appState.addWatchedHolding(chainId: watchChainId, token: ca, note: watchNoteInput)
@@ -884,7 +884,7 @@ private struct OrderRowCard: View {
                     .padding(.vertical, 2)
                     .background(statusColor.opacity(0.14), in: Capsule())
 
-                Text("\(chainName) · #\(order.nonce)")
+                Text(order.chainId == TradeChain.solanaTradeId ? chainName : "\(chainName) · #\(order.nonce)")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
 
@@ -940,7 +940,7 @@ private struct OrderRowCard: View {
                         .disabled(isBusy)
                 }
 
-                if order.isUnresolved {
+                if order.isUnresolved && order.chainId != TradeChain.solanaTradeId {
                     Button("解除阻塞", action: onInspectUnresolved)
                         .buttonStyle(.bordered)
                         .controlSize(.mini)

@@ -52,12 +52,13 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func prepare(settings: TradeSettings) async {
         try? await ensureInitialized(settings)
+        try? await ensureChain(TradeChain.solanaTradeId, settings)
     }
 
     public func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String {
         do {
-            try await ensureInitialized(settings)
-            let data = try await worker.call(method: "holdingQuote", params: ["chainId": chainId, "token": token,
+            try await ensureChain(chainId, settings)
+            let data = try await worker.call(method: method("holdingQuote", chainId), params: ["chainId": chainId, "token": token,
                 "credentialsFile": settings.outerCredentialsFile ?? "", "proxy": settings.outerProxyURL ?? "", "provider": settings.resolvedOuterProvider.rawValue,
                 "nativeDexToleranceBps": settings.resolvedNativeDexToleranceBps,
                 "kyberSwapEnabled": settings.resolvedKyberSwapEnabled], timeout: .seconds(30))
@@ -71,10 +72,11 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func outerQuote(analysisId: String, side: TradeSide, amount: String, slippage: SlippagePreset, settings: TradeSettings) async -> OuterQuotePreview {
         do {
-            try await ensureInitialized(settings)
+            let chainId = analyses[analysisId]?.chainId ?? 0
+            try await ensureChain(chainId, settings)
             let bps: Int
             switch slippage { case .fastZero: bps = 10_000; case .pct10: bps = 1_000; case .pct20: bps = 2_000; case .pct35: bps = 3_500 }
-            let data = try await worker.call(method: "outerQuote", params: ["analysisId":analysisId,"side":side == .buy ? "buy" : "sell","amount":amount,"slippageBps":bps])
+            let data = try await worker.call(method: chainId == TradeChain.solanaTradeId ? "solana:quote" : "outerQuote", params: ["analysisId":analysisId,"side":side == .buy ? "buy" : "sell","amount":amount,"slippageBps":bps])
             guard let row = try JSONSerialization.jsonObject(with:data) as? [String:Any], let display = Self.formatOuterQuote(row) else { throw TradeProcess.WorkerError.invalidResponse }
             let selected = row["source"] as? String
             let candidates = (row["candidates"] as? [[String: Any]] ?? []).compactMap { candidate -> OuterQuoteCandidate? in
@@ -121,14 +123,13 @@ public actor LiveTradeEngine: TradeEngine {
     }
 
     public func walletBalance(chain: TradeChain, chainId: Int?, paymentToken: String, paymentSymbol: String, settings: TradeSettings) async -> String {
-        guard chain.isEvm else { return "暂不支持此链余额" }
         guard let id = chain == .custom ? chainId : chain.chainId else { return "请先选择链" }
         let nativeSymbol = chain == .custom ? (settings.customChain(id: id)?.nativeSymbol ?? "原生币") : chain.nativeSymbol
         do {
-            try await ensureInitialized(settings)
+            try await ensureChain(id, settings)
             var params: [String: Any] = ["chainId": id]
             if !paymentToken.isEmpty { params["token"] = paymentToken }
-            let data = try await worker.call(method: "balance", params: params)
+            let data = try await worker.call(method: method("balance", id), params: params)
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let native = result["native"] as? [String: Any] else { return "余额查询失败" }
             let nativeDisplay = (native["amount"] as? String).map { "\($0) \(nativeSymbol)" } ?? "原生币查询失败"
@@ -146,7 +147,7 @@ public actor LiveTradeEngine: TradeEngine {
                         amountText: String, paymentToken: String = "", settings: TradeSettings) async -> TradeAnalysisSnapshot {
         guard let trade = alert.trade else {
             return unavailable(alert: alert, chain: chainOverride ?? .custom, route: route,
-                               reason: "此通知没有可用的结构化 EVM 买入信息")
+                               reason: "此通知没有可用的结构化交易信息")
         }
         let knownChain = TradeChain.from(chainId: trade.chainId)
         let selectedChain = knownChain ?? (settings.customChain(id: trade.chainId) == nil ? nil : .custom)
@@ -158,7 +159,7 @@ public actor LiveTradeEngine: TradeEngine {
             return unavailable(alert: alert, chain: chain, route: route, reason: "通知的链 ID 与当前选择不一致")
         }
         do {
-            try await ensureInitialized(settings)
+            try await ensureChain(trade.chainId, settings)
             var params: [String: Any] = ["chainId": trade.chainId]
             let inputToken = trade.token.trimmingCharacters(in: .whitespacesAndNewlines)
             if !inputToken.isEmpty { params["token"] = inputToken }
@@ -175,7 +176,12 @@ public actor LiveTradeEngine: TradeEngine {
                 params["nativeDexToleranceBps"] = settings.resolvedNativeDexToleranceBps
                 params["kyberSwapEnabled"] = settings.resolvedKyberSwapEnabled
             }
-            let data = try await worker.call(method: route == .outerDex ? "outerAnalyze" : "analyze", params: params)
+            let action: String
+            if chain == .solana {
+                params["outer"] = route == .outerDex
+                action = "solana:analyze"
+            } else { action = route == .outerDex ? "outerAnalyze" : "analyze" }
+            let data = try await worker.call(method: action, params: params)
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let analysisID = result["analysisId"] as? String else { throw TradeProcess.WorkerError.invalidResponse }
             let token = result["token"] as? String ?? ""
@@ -187,8 +193,9 @@ public actor LiveTradeEngine: TradeEngine {
             let customSymbol = settings.customChain(id: trade.chainId)?.nativeSymbol
             let symbol = payment?["symbol"] as? String ?? (paymentKind == "erc20" ? paymentToken : (customSymbol ?? chain.nativeSymbol))
             let sourceTx = result["sourceTxHash"] as? String ?? trade.txHash
-            analyses[analysisID] = Analysis(id: analysisID, alertId: alert.id, sourceTx: sourceTx.lowercased(), chainId: trade.chainId,
-                                           token: token.lowercased(), canExecute: executable, route: route)
+            let normalize = { TradeChain.normalizedIdentifier($0, chainId: trade.chainId) }
+            analyses[analysisID] = Analysis(id: analysisID, alertId: alert.id, sourceTx: normalize(sourceTx), chainId: trade.chainId,
+                                           token: normalize(token), canExecute: executable, route: route)
             let evidence = (result["evidence"] as? [String] ?? []).joined(separator: " · ")
             let inferredRoles = result["inferredRoles"] as? [String: [Int]]
             let inferredNested = result["inferredNested"] as? Bool == true
@@ -232,10 +239,12 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func execute(_ request: TradeExecutionRequest, settings: TradeSettings) async -> TradeExecutionStatus {
         do {
-            try await ensureInitialized(settings)
+            guard let chainId = request.chainId ?? request.chain.chainId else { return .failed(reason: "请选择交易网络") }
+            try await ensureChain(chainId, settings)
+            let normalize = { TradeChain.normalizedIdentifier($0, chainId: chainId) }
             guard let analysis = analyses[request.analysisId], analysis.alertId == request.alertId, analysis.canExecute,
-                  analysis.sourceTx == request.sourceTxHash.lowercased(),
-                  analysis.token == request.tokenAddress.lowercased(), analysis.route == request.route,
+                  analysis.sourceTx == normalize(request.sourceTxHash),
+                  analysis.token == normalize(request.tokenAddress), analysis.route == request.route,
                   analysis.chainId == (request.chainId ?? request.chain.chainId) else {
                 return .failed(reason: "交易信息已变化，请重新解析后再买入")
             }
@@ -252,7 +261,7 @@ public actor LiveTradeEngine: TradeEngine {
             case .fast: multiplier = 13_000
             case .turbo: multiplier = 18_000
             }
-            let data = try await worker.call(method: "execute", params: ["analysisId": analysis.id,
+            let data = try await worker.call(method: method("execute", chainId), params: ["analysisId": analysis.id,
                 "amount": request.amountOrPercent, "side": request.side == .buy ? "buy" : "sell", "slippageBps": slippage, "gasMultiplierBps": multiplier,
                 "approvalMode": settings.resolvedApprovalMode.rawValue, "preApproveAfterBuy": settings.resolvedPreApproveAfterBuy], timeout: .seconds(1500))
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -283,6 +292,7 @@ public actor LiveTradeEngine: TradeEngine {
             case "pending": return .submitted(txHash: hash, explorerUrl: link)
             case "broadcast_unknown": return .failed(reason: "广播结果未知，请先查询交易 \(hash)")
             case "reverted": return .failed(reason: "交易已回滚：\(hash)")
+            case "expired": return .failed(reason: "Solana 交易已过期，未重新广播：\(hash)")
             default: return .failed(reason: "交易状态未确认：\(hash)")
             }
         } catch { return .failed(reason: error.localizedDescription) }
@@ -290,8 +300,8 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? {
         do {
-            try await ensureInitialized(settings)
-            let data = try await worker.call(method: "status", params: ["chainId": chainId, "txHash": txHash])
+            try await ensureChain(chainId, settings)
+            let data = try await worker.call(method: method("status", chainId), params: ["chainId": chainId, "txHash": txHash])
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let status = result["status"] as? String else { return nil }
             let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
@@ -305,6 +315,7 @@ public actor LiveTradeEngine: TradeEngine {
                 }
                 return .confirmed(txHash: txHash, explorerUrl: link)
             case "reverted": return .failed(reason: "交易已回滚：\(txHash)")
+            case "expired": return .failed(reason: "Solana 交易已过期：\(txHash)")
             default: return nil
             }
         } catch { return nil }
@@ -312,13 +323,14 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] {
         do {
-            try await ensureInitialized(settings)
-            let data = try await worker.call(method: "intents", params: ["chainId": chainId])
+            try await ensureChain(chainId, settings)
+            let data = try await worker.call(method: method("intents", chainId), params: ["chainId": chainId])
+            let normalize = { TradeChain.normalizedIdentifier($0, chainId: chainId) }
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let entries = result["intents"] as? [[String: Any]] else { return [] }
             return entries.reversed().compactMap { entry in
                 guard let hash = entry["txHash"] as? String, let asset = entry["token"] as? String,
-                      asset.lowercased() == token.lowercased(), let status = entry["status"] as? String,
+                      normalize(asset) == normalize(token), let status = entry["status"] as? String,
                       let kind = entry["kind"] as? String else { return nil }
                 let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
                 let url = prefix.isEmpty ? "" : prefix + hash
@@ -330,6 +342,7 @@ public actor LiveTradeEngine: TradeEngine {
                     } else { state = .failed(reason: "交易已确认，但目标代币到账未核实：\(hash)") }
                 case "pending": state = .submitted(txHash: hash, explorerUrl: url)
                 case "reverted": state = .failed(reason: "交易已回滚：\(hash)")
+                case "expired": state = .failed(reason: "Solana 交易已过期：\(hash)")
                 default: state = .failed(reason: "广播结果未知，请先查询：\(hash)")
                 }
                 return TradeHistoryRecord(txHash: hash, kind: kind, amount: entry["amount"] as? String ?? "", status: state)
@@ -339,12 +352,29 @@ public actor LiveTradeEngine: TradeEngine {
 
     public func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
         do {
-            try await ensureInitialized(settings)
             var params: [String: Any] = [:]
             if let chainId { params["chainId"] = chainId }
-            let data = try await worker.call(method: "portfolio", params: params, timeout: .seconds(30))
-            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw TradeProcess.WorkerError.invalidResponse
+            func readPortfolio(_ id: Int) async throws -> [String: Any] {
+                try await ensureChain(id, settings)
+                let data = try await worker.call(method: method("portfolio", id), params: params, timeout: .seconds(30))
+                guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TradeProcess.WorkerError.invalidResponse }
+                return row
+            }
+            let row: [String: Any]
+            if let chainId { row = try await readPortfolio(chainId) }
+            else {
+                let evm = try? await readPortfolio(0)
+                let sol = try? await readPortfolio(TradeChain.solanaTradeId)
+                guard evm != nil || sol != nil else { throw TradeProcess.WorkerError.unavailable("无法读取钱包交易记录") }
+                var combined = evm ?? sol ?? [:]
+                if let evm, let sol {
+                    for key in ["orders", "holdings"] {
+                        let items = (evm[key] as? [[String: Any]] ?? []) + (sol[key] as? [[String: Any]] ?? [])
+                        let date = key == "orders" ? "createdAt" : "lastActivityAt"
+                        combined[key] = items.sorted { ($0[date] as? String ?? "") > ($1[date] as? String ?? "") }
+                    }
+                }
+                row = combined
             }
             let account = row["account"] as? String ?? ""
             let holdingRows = row["holdings"] as? [[String: Any]] ?? []
@@ -450,6 +480,22 @@ public actor LiveTradeEngine: TradeEngine {
                               simulationState: .warning(note: reason), canExecute: false)
     }
 
+    private func method(_ action: String, _ chainId: Int) -> String {
+        chainId == TradeChain.solanaTradeId ? "solana:" + action : action
+    }
+
+    private func ensureChain(_ chainId: Int, _ settings: TradeSettings) async throws {
+        guard chainId == TradeChain.solanaTradeId else { return try await ensureInitialized(settings) }
+        let supplied = settings.walletVaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultVault = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("projects/tttbot/WalletVault/private").path
+        let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
+        let urls = settings.profile(for: .solana).rpcUrl.split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var args: [String: Any] = ["vaultDirectory": vault]
+        if !urls.isEmpty { args["rpcUrls"] = urls }
+        _ = try await worker.call(method: "solana:init", params: args, timeout: .seconds(20))
+    }
+
     private func ensureInitialized(_ settings: TradeSettings) async throws {
         let config = try configuration(settings)
         if initializedConfig == config, await worker.isRunning() { return }
@@ -484,7 +530,7 @@ public actor LiveTradeEngine: TradeEngine {
     private func finishInitialization(id: UUID, config: Config, succeeded: Bool) {
         guard initID == id else { return }
         initializedConfig = succeeded ? config : nil
-        analyses.removeAll()
+        analyses = analyses.filter { $0.value.chainId == TradeChain.solanaTradeId }
         initTask = nil
         initConfig = nil
         initID = nil
@@ -508,7 +554,7 @@ public actor LiveTradeEngine: TradeEngine {
         func splitURLs(_ value: String) -> [String] {
             value.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         }
-        for chain in TradeChain.allCases {
+        for chain in TradeChain.allCases where chain.isEvm {
             guard let id = chain.chainId else { continue }
             let preferred = splitURLs(settings.profile(for: chain).rpcUrl)
             let all = preferred + (urlsByID[id] ?? [])
@@ -521,7 +567,7 @@ public actor LiveTradeEngine: TradeEngine {
             decimalsByID[custom.chainId] = decimals
         }
         let chains = urlsByID.keys.sorted().compactMap { id -> ChainConfig? in
-            guard let urls = urlsByID[id], !urls.isEmpty else { return nil }
+            guard id > 0, let urls = urlsByID[id], !urls.isEmpty else { return nil }
             return ChainConfig(chainId: id, urls: urls, nativeDecimals: decimalsByID[id] ?? 18)
         }
         guard !chains.isEmpty else { throw TradeProcess.WorkerError.unavailable("没有配置任何 EVM RPC") }

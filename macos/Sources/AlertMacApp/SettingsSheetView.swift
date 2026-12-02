@@ -80,7 +80,7 @@ struct SettingsSheetView: View {
     @State private var assetError = ""
 
     private var evmBuiltInChains: [TradeChain] {
-        TradeChain.allCases.filter { $0.isEvm && $0 != .custom }
+        TradeChain.allCases.filter { $0 != .custom }
     }
 
     private var allSelectableChainChoices: [(id: Int, label: String)] {
@@ -472,6 +472,9 @@ struct SettingsSheetView: View {
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(okxStatus.isReady ? .green : .orange)
                         }
+                        Text("Solana 外盘：在同一凭据文件配置 JUPITER_API_KEY")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -524,7 +527,7 @@ struct SettingsSheetView: View {
                     }
 
                     LabeledField(
-                        "\(editingChain.displayName) RPC 地址（多个 HTTPS 地址用逗号分隔；留空沿用 runtime.json）",
+                        "\(editingChain.displayName) RPC 地址（逗号分隔；留空使用\(editingChain == .solana ? "公开主网节点" : " runtime.json")）",
                         placeholder: "https://..., https://...",
                         text: $editingRpcUrl
                     )
@@ -675,7 +678,7 @@ struct SettingsSheetView: View {
                             .labelsHidden()
                             .frame(width: 150)
                         }
-                        LabeledField("付款代币合约（0x...）", placeholder: "0x...", text: $assetAddress)
+                        LabeledField("付款代币 CA 或 Mint", placeholder: "0x... / Solana Mint", text: $assetAddress)
                     }
                     LabeledField("快捷金额档位（逗号分隔）", placeholder: "10, 50, 100, 200", text: $assetAmounts)
                     if !assetError.isEmpty {
@@ -817,19 +820,19 @@ struct SettingsSheetView: View {
     }
 
     private func commitAssetDraft(allowEmpty: Bool) -> Bool {
-        let address = assetAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let id = assetSelectedChainID
+        let address = TradeChain.normalizedIdentifier(assetAddress.trimmingCharacters(in: .whitespacesAndNewlines), chainId: id)
         let rawAmounts = assetAmounts.trimmingCharacters(in: .whitespacesAndNewlines)
         if allowEmpty && address.isEmpty && rawAmounts.isEmpty {
             assetError = ""
             return true
         }
         let amounts = assetAmounts.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard address.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil,
+        guard TradeManualInput.validToken(address, chainId: id),
               !amounts.isEmpty, amounts.allSatisfy(TradeAmountInput.isPositiveDecimal) else {
-            assetError = "请填写有效的 0x 代币合约地址和逗号分隔的正数金额。"
+            assetError = "请填写有效的合约地址或 Mint，以及逗号分隔的正数金额。"
             return false
         }
-        let id = assetSelectedChainID
         if let chain = TradeChain.from(chainId: id) {
             var profile = tradeDraft.profile(for: chain)
             var values = profile.assetQuickAmounts ?? [:]

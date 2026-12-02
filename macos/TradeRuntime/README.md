@@ -14,6 +14,13 @@ Alert 在收到结构化 EVM 交易通知后预解析。点击快捷金额后，
 
 ## 验证
 
+### Solana
+
+- 使用 WalletVault 的 `SOL_PRIVATE_KEY`，不读取 EVM 私钥作为回退。Solana RPC 可在 App 的链设置里填写多个；留空使用公开主网 RPC，校验主网 genesis hash 后才查询和交易。
+- 外盘买卖和整仓估值走 Jupiter Swap v2，聚合器凭据文件需要 `JUPITER_API_KEY`。输入 Mint，留空付款/收款 Mint 表示 SOL。内盘支持解析 Pump.fun 买入签名，未完成的曲线按官方 v3 SDK 重新构造买入或卖出；v3 不支持的 cashback 曲线会明确提示。已完成曲线不会自动切换交易路线。
+- SOL 和 SPL 金额按原始整数单位处理。交易先模拟，核对资产变化，再签名；签名和有效块高先写入 `TradeRuntime/Solana/intents.json`。不把 EVM 的授权、nonce 替换或加速用于 Solana。
+- 广播未知时保留原签名，不自动重签。查询同一签名，确认或过期后才可继续。持仓卖出比例基于交易所用的关联代币账户（ATA），不自动归集其他代币账户。
+
 ```sh
 cd /Users/czl/Documents/ChatGPT/alert/macos/TradeRuntime
 npm ci --ignore-scripts

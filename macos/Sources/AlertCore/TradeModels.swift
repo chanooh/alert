@@ -16,6 +16,11 @@ public enum TradeChain: String, Codable, CaseIterable, Identifiable, Sendable {
     case custom
 
     public var id: String { rawValue }
+    public static let solanaTradeId = -101
+
+    public static func normalizedIdentifier(_ value: String, chainId: Int) -> String {
+        chainId == solanaTradeId ? value : value.lowercased()
+    }
 
     public var displayName: String {
         switch self {
@@ -98,12 +103,14 @@ public enum TradeChain: String, Codable, CaseIterable, Identifiable, Sendable {
         case .elysium: return 99901
         case .avalanche: return 43114
         case .zero: return 33002
-        case .solana, .custom: return nil
+        case .solana: return Self.solanaTradeId
+        case .custom: return nil
         }
     }
 
     public static func from(chainId: Int) -> TradeChain? {
         switch chainId {
+        case solanaTradeId: return .solana
         case 56: return .bsc
         case 8453: return .base
         case 1: return .ethereum
@@ -139,7 +146,8 @@ public enum TradeChain: String, Codable, CaseIterable, Identifiable, Sendable {
         if lower.contains("hyperevm") {
             return .hyperevm
         }
-        if lower.contains("solscan.io") || lower.contains("solana ·") || lower.hasPrefix("solana ") {
+        if lower.contains("solscan.io") || lower.contains("explorer.solana.com") || lower.contains("pump.fun/coin/") ||
+            lower.contains("solana ·") || lower.hasPrefix("solana ") {
             return .solana
         }
         return nil
@@ -295,23 +303,49 @@ public struct WatchedTokenItem: Codable, Equatable, Identifiable, Sendable {
     public var note: String
     public let addedAt: Int64
 
-    public var id: String { "\(chainId):\(token.lowercased())" }
+    public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(token, chainId: chainId))" }
 
     public init(chainId: Int, token: String, note: String = "", addedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
         self.chainId = chainId
-        self.token = token.lowercased()
+        self.token = TradeChain.normalizedIdentifier(token, chainId: chainId)
         self.note = note
         self.addedAt = addedAt
     }
 }
 
 public enum TradeManualInput {
+    public static func validToken(_ value: String, chainId: Int) -> Bool {
+        if chainId == TradeChain.solanaTradeId { return isBase58(value, bytes: 32) }
+        return value.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil
+    }
+
+    public static func isBase58(_ value: String, bytes: Int) -> Bool {
+        guard value.count >= bytes, value.count <= (bytes * 138 / 100 + 1) else { return false }
+        let alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".utf8)
+        var decoded: [Int] = []
+        let leadingZeros = value.utf8.prefix(while: { $0 == 49 }).count
+        for char in value.utf8.dropFirst(leadingZeros) {
+            guard var digit = alphabet.firstIndex(of: char) else { return false }
+            for i in decoded.indices {
+                digit += decoded[i] * 58
+                decoded[i] = digit & 255
+                digit >>= 8
+            }
+            while digit > 0 {
+                decoded.append(digit & 255)
+                digit >>= 8
+            }
+        }
+        return leadingZeros + decoded.count == bytes
+    }
+
     public static func context(chainId: Int, route: TradeRouteMode, token rawToken: String, txHash rawHash: String) -> AlertTradeContext? {
         let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let hash = rawHash.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validToken = token.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil
-        let validHash = hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) != nil
-        guard chainId > 0, token.isEmpty || validToken else { return nil }
+        let validToken = Self.validToken(token, chainId: chainId)
+        let solana = chainId == TradeChain.solanaTradeId
+        let validHash = solana ? isBase58(hash, bytes: 64) : hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+        guard (chainId > 0 || solana), token.isEmpty || validToken else { return nil }
         if route == .innerCurve { guard validHash else { return nil } }
         else { guard validToken else { return nil } }
         return AlertTradeContext(chainId: chainId, txHash: validHash ? hash : "", wallet: "", token: token, target: "", kind: "manual")
@@ -394,7 +428,7 @@ public struct ChainTradeProfile: Codable, Equatable, Sendable {
     }
 
     public func amounts(for token: String) -> [String] {
-        let key = token.lowercased()
+        let key = token.hasPrefix("0x") ? token.lowercased() : token
         guard !key.isEmpty, let amounts = assetQuickAmounts?[key], !amounts.isEmpty else { return quickAmounts }
         return amounts
     }
@@ -468,17 +502,17 @@ public struct TradeSettings: Codable, Equatable, Sendable {
     public var resolvedKyberSwapEnabled: Bool { kyberSwapEnabled ?? true }
 
     public mutating func upsertWatchedHolding(chainId: Int, token: String, note: String = "") {
-        let normalized = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard normalized.range(of: "^0x[0-9a-f]{40}$", options: .regularExpression) != nil else { return }
+        let normalized = TradeChain.normalizedIdentifier(token.trimmingCharacters(in: .whitespacesAndNewlines), chainId: chainId)
+        guard TradeManualInput.validToken(normalized, chainId: chainId) else { return }
         var list = watchedHoldings ?? []
-        list.removeAll { $0.chainId == chainId && $0.token.lowercased() == normalized }
+        list.removeAll { $0.chainId == chainId && TradeChain.normalizedIdentifier($0.token, chainId: chainId) == normalized }
         list.insert(WatchedTokenItem(chainId: chainId, token: normalized, note: note.trimmingCharacters(in: .whitespacesAndNewlines)), at: 0)
         watchedHoldings = list
     }
 
     public mutating func removeWatchedHolding(chainId: Int, token: String) {
-        let normalized = token.lowercased()
-        watchedHoldings?.removeAll { $0.chainId == chainId && $0.token.lowercased() == normalized }
+        let normalized = TradeChain.normalizedIdentifier(token, chainId: chainId)
+        watchedHoldings?.removeAll { $0.chainId == chainId && TradeChain.normalizedIdentifier($0.token, chainId: chainId) == normalized }
         if watchedHoldings?.isEmpty == true { watchedHoldings = nil }
     }
 
@@ -543,7 +577,7 @@ public struct PaymentAssetQuickAmountItem: Identifiable, Equatable, Sendable {
     public let tokenAddress: String
     public let amounts: [String]
 
-    public var id: String { "\(chainId):\(tokenAddress.lowercased())" }
+    public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(tokenAddress, chainId: chainId))" }
 
     public init(chainId: Int, chainName: String, tokenAddress: String, amounts: [String]) {
         self.chainId = chainId
@@ -573,7 +607,7 @@ public extension TradeSettings {
     }
 
     mutating func removePaymentAssetAmounts(chainId: Int, tokenAddress: String) {
-        let key = tokenAddress.lowercased()
+        let key = TradeChain.normalizedIdentifier(tokenAddress, chainId: chainId)
         if let chain = TradeChain.from(chainId: chainId) {
             var profile = profile(for: chain)
             profile.assetQuickAmounts?.removeValue(forKey: key)
@@ -648,10 +682,11 @@ public struct QuickPasteParseResult: Equatable, Sendable {
 public enum TradeQuickPasteParser {
     public static func parse(_ raw: String) -> QuickPasteParseResult {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidates = AlertTextParser.tradeInputCandidates(from: trimmed)
-        let chain = TradeChain.infer(from: trimmed)
-        let txHash = candidates.preferredTransaction ?? candidates.transactionHashes.first
-        let token = candidates.preferredToken ?? candidates.tokenAddresses.first
+        var chain = TradeChain.infer(from: trimmed)
+        if chain == nil, TradeManualInput.isBase58(trimmed, bytes: 32) || TradeManualInput.isBase58(trimmed, bytes: 64) { chain = .solana }
+        let candidates = chain == .solana ? AlertTextParser.solanaTradeInputCandidates(from: trimmed) : AlertTextParser.tradeInputCandidates(from: trimmed)
+        let txHash = candidates.preferredTransaction ?? (chain == .solana ? nil : candidates.transactionHashes.first)
+        let token = candidates.preferredToken ?? (chain == .solana ? nil : candidates.tokenAddresses.first)
         let route: TradeRouteMode = (txHash != nil) ? .innerCurve : .outerDex
         return QuickPasteParseResult(chain: chain, token: token, txHash: txHash, suggestedRoute: route)
     }
@@ -861,7 +896,7 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
     public let lastRoute: String
     public let lastSourceTxHash: String
 
-    public var id: String { "\(chainId):\(token.lowercased())" }
+    public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(token, chainId: chainId))" }
 
     public var hasPositiveBalance: Bool {
         guard let raw = balanceRaw, !raw.isEmpty else { return false }
@@ -918,9 +953,9 @@ public struct PortfolioOrder: Identifiable, Equatable, Sendable {
     public let explorerUrl: String
     public let assetReceivedStatus: String?
 
-    public var id: String { "\(chainId):\(txHash.lowercased())" }
+    public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(txHash, chainId: chainId))" }
     public var isUnresolved: Bool { ["signed", "pending", "broadcast_unknown"].contains(status) }
-    public var canSpeedUpOrCancel: Bool { ["signed", "pending", "broadcast_unknown"].contains(status) && kind != "cancel" }
+    public var canSpeedUpOrCancel: Bool { chainId != TradeChain.solanaTradeId && isUnresolved && kind != "cancel" }
 
     public var kindLabel: String {
         switch kind {
@@ -941,6 +976,7 @@ public struct PortfolioOrder: Identifiable, Equatable, Sendable {
         case "broadcast_unknown": return "广播状态未知"
         case "abandoned": return "已手动解除"
         case "replaced": return "已被替换"
+        case "expired": return "区块哈希过期"
         default: return status
         }
     }
