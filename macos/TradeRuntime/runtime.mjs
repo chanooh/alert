@@ -14,6 +14,7 @@ import { NativeDexClient } from './native-dex.mjs';
 import { AutoDexClient } from './auto-dex.mjs';
 import { KyberClient } from './kyber.mjs';
 import { EvmWalletHoldings, mergeWalletHoldings } from './wallet-holdings.mjs';
+import { valuedHolding } from './portfolio-prices.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const hex = n => `0x${BigInt(n).toString(16)}`;
@@ -207,7 +208,7 @@ export class TradeRuntime {
     const optionsKey=JSON.stringify([credentialsFile||'',proxy||'']);
     if(discoverHoldings&&(!this.walletHoldings||this.walletHoldingsConfig!==optionsKey)) {
       let client;
-      this.walletHoldings=new EvmWalletHoldings({proxy,client:()=>client??=this.createOuter({
+      this.walletHoldings=new EvmWalletHoldings({proxy,credentialsFile,client:()=>client??=this.createOuter({
         ...(credentialsFile?{envPath:credentialsFile}:{}),...(proxy?{proxy}:{})
       })});
       this.walletHoldingsConfig=optionsKey;
@@ -290,7 +291,7 @@ export class TradeRuntime {
     }));
     await refresh;
     const inventory=this.walletHoldings?.snapshot(ids);
-    const holdings=mergeWalletHoldings(knownHoldings,inventory?.holdings??[]);
+    const holdings=mergeWalletHoldings(knownHoldings,inventory?.holdings??[]).map(valuedHolding);
     holdings.sort((a, b) => {
       const aPos = /[1-9]/.test(a.balanceRaw??a.balance??'') ? 1 : 0;
       const bPos = /[1-9]/.test(b.balanceRaw??b.balance??'') ? 1 : 0;

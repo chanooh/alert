@@ -31,7 +31,7 @@ struct TradeDeskView: View {
 
     @State private var subTab: PortfolioSubTab = .holdings
     @State private var orderFilter: OrderStatusFilter = .all
-    @State private var onlyPositiveHoldings = true
+    @State private var showUnpricedHoldings = false
     @State private var showWalletCoverage = false
     @State private var chainFilterId: Int? = nil
     @State private var busyTxHash: String?
@@ -57,6 +57,7 @@ struct TradeDeskView: View {
     }
 
     private var watchedOnlyItems: [WatchedTokenItem] {
+        guard showUnpricedHoldings else { return [] }
         let existingKeys = Set(appState.portfolio.holdings.map(\.id))
         return (appState.config.trade.watchedHoldings ?? []).filter { item in
             if existingKeys.contains(item.id) { return false }
@@ -68,9 +69,20 @@ struct TradeDeskView: View {
     private var filteredHoldings: [PortfolioHolding] {
         appState.portfolio.holdings.filter { item in
             if let cid = chainFilterId, item.chainId != cid { return false }
-            if onlyPositiveHoldings && !item.hasPositiveBalance { return false }
-            return true
+            return item.meetsWalletValueFloor ||
+                (showUnpricedHoldings && item.hasPositiveBalance && item.valueUsdCents == nil)
+        }.sorted { lhs, rhs in
+            let a = lhs.valueUsdCents ?? "", b = rhs.valueUsdCents ?? ""
+            if a.count != b.count { return a.count > b.count }
+            if a != b { return a > b }
+            return lhs.id < rhs.id
         }
+    }
+
+    private var unpricedCount: Int {
+        appState.portfolio.holdings.filter {
+            (chainFilterId == nil || $0.chainId == chainFilterId) && $0.hasPositiveBalance && $0.valueUsdCents == nil
+        }.count
     }
 
     private var filteredOrders: [PortfolioOrder] {
@@ -329,9 +341,15 @@ struct TradeDeskView: View {
                 }
 
                 if subTab == .holdings {
-                    Toggle("仅看有余额", isOn: $onlyPositiveHoldings)
+                    Text("≥ $0.10")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+
+                    Toggle(unpricedCount > 0 ? "未估值 (\(unpricedCount))" : "未估值", isOn: $showUnpricedHoldings)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11.5))
+                        .help("显示没有可靠美元报价的持仓和手动关注的未估值代币；仍隐藏低于 $0.10 的代币")
 
                     Spacer()
 
@@ -447,6 +465,7 @@ struct TradeDeskView: View {
                         return
                     }
                     appState.addWatchedHolding(chainId: watchChainId, token: ca, note: watchNoteInput)
+                    showUnpricedHoldings = true
                     watchTokenInput = ""
                     watchNoteInput = ""
                     watchError = ""
@@ -474,7 +493,7 @@ struct TradeDeskView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
-                    Text(appState.isLoadingPortfolio ? "正在查询钱包持仓…" : "当前没有可显示的持仓")
+                    Text(appState.isLoadingPortfolio ? "正在查询余额和估值…" : "当前没有估值 ≥ $0.10 的持仓")
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -486,7 +505,6 @@ struct TradeDeskView: View {
                             HoldingRowCard(
                                 holding: holding,
                                 chainName: appState.config.trade.chainDisplayName(chainId: holding.chainId),
-                                nativeSymbol: appState.config.trade.chainNativeSymbol(chainId: holding.chainId),
                                 valuationText: valuationHints[holding.id],
                                 onQueryValuation: {
                                     valuationHints[holding.id] = "查询中…"
@@ -660,7 +678,6 @@ struct TradeDeskView: View {
 private struct HoldingRowCard: View {
     let holding: PortfolioHolding
     let chainName: String
-    let nativeSymbol: String
     let valuationText: String?
     let onQueryValuation: () -> Void
     let onCopyToken: () -> Void
@@ -708,10 +725,20 @@ private struct HoldingRowCard: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 2) {
+                    if let estimate = holding.estimatedUSDDisplay {
+                        Text("≈ \(estimate)")
+                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .help("参考市值 · \(holding.priceSource)")
+                    } else {
+                        Text("未估值").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
                     if let balance = holding.balance {
                         Text(formatBalance(balance))
-                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(holding.hasPositiveBalance ? Color(red: 0.16, green: 0.72, blue: 0.38) : .secondary)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                             .help(balance)
                     } else if let raw = holding.balanceRaw {
                         Text("\(raw) 原始单位").font(.system(size: 11, design: .monospaced)).lineLimit(1)
@@ -723,17 +750,14 @@ private struct HoldingRowCard: View {
                     if let sellable = holding.sellableBalance, holding.sellableRaw != holding.balanceRaw {
                         Text("可卖 \(formatBalance(sellable))").font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
-                    if holding.inventoryStale || holding.risky {
-                        Text(holding.risky ? "索引标记风险" : "上次余额").font(.system(size: 10.5)).foregroundStyle(.orange)
+                    if holding.inventoryStale || holding.priceStale || holding.risky {
+                        Text(holding.risky ? "索引标记风险" : holding.inventoryStale ? "上次余额" : "上次价格")
+                            .font(.system(size: 10.5)).foregroundStyle(.orange)
                     }
                     if let valuationText {
                         Text(valuationText)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.orange)
-                    } else if holding.canSellFromWallet && holding.hasPositiveBalance {
-                        Text("约 — \(nativeSymbol)（待估价）")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
                     }
                     Text(holding.buyCount == 0 && holding.sellCount == 0 && !holding.inventorySource.isEmpty ?
                         holding.inventorySource : "买 \(holding.buyCount) · 卖 \(holding.sellCount)")
@@ -776,7 +800,7 @@ private struct HoldingRowCard: View {
                 .controlSize(.small)
 
                 if holding.hasPositiveBalance && holding.canSellFromWallet {
-                    Button("查估值", action: onQueryValuation)
+                    Button("查卖出报价", action: onQueryValuation)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }

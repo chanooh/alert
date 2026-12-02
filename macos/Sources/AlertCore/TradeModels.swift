@@ -900,12 +900,23 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
     public let risky: Bool
     public let sellableRaw: String?
     public let sellableBalance: String?
+    public let valueUsdCents: String?
+    public let priceSource: String
+    public let priceStale: Bool
 
     public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(token, chainId: chainId))" }
 
     public var hasPositiveBalance: Bool {
         guard let raw = balanceRaw ?? balance, !raw.isEmpty else { return false }
         return raw.contains(where: { "123456789".contains($0) })
+    }
+
+    public var meetsWalletValueFloor: Bool { hasPositiveBalance && (valueUsdCents?.count ?? 0) >= 2 }
+
+    public var estimatedUSDDisplay: String? {
+        guard let cents = valueUsdCents else { return nil }
+        if cents.count == 1 { return "$0.0" + cents }
+        return "$" + (cents.count == 2 ? "0" : String(cents.dropLast(2))) + "." + cents.suffix(2)
     }
 
     public var canSellFromWallet: Bool {
@@ -932,7 +943,10 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
         inventoryStale: Bool = false,
         risky: Bool = false,
         sellableRaw: String? = nil,
-        sellableBalance: String? = nil
+        sellableBalance: String? = nil,
+        valueUsdCents: String? = nil,
+        priceSource: String = "",
+        priceStale: Bool = false
     ) {
         self.chainId = chainId
         self.token = token
@@ -953,6 +967,13 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
         self.risky = risky
         self.sellableRaw = sellableRaw
         self.sellableBalance = sellableBalance
+        self.valueUsdCents = valueUsdCents.flatMap { text in
+            guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }),
+                  text.count == 1 || text.first != "0" else { return nil }
+            return text
+        }
+        self.priceSource = priceSource
+        self.priceStale = priceStale
     }
 }
 

@@ -8,6 +8,7 @@ import bs58 from 'bs58';
 import { RuntimeError } from './rpc.mjs';
 import { Journal } from './journal.mjs';
 import { formatUnitsExact, parseUnitsExact } from './units.mjs';
+import { SolanaPriceBook, valuedHolding } from './portfolio-prices.mjs';
 import { JupiterClient, SOL, PUMP, findPumpBuy, pumpState, preparePump, pubkey, signature, symbolFor, tokenDelta, u64 } from './solana-venues.mjs';
 
 export const SOLANA = -101; // Local portfolio/UI identifier; never passed to an EVM RPC.
@@ -81,8 +82,9 @@ export function splWalletHoldings(rows, owner, program) {
 }
 
 export class SolanaRuntime {
-  constructor({loadSigner=vaultSigner,createConnection=connectionFor,createJupiter=opts=>new JupiterClient(opts),sleep=wait,confirmationMs=18000}={}) {
-    Object.assign(this,{loadSigner,createConnection,createJupiter,sleep,confirmationMs});
+  constructor({loadSigner=vaultSigner,createConnection=connectionFor,createJupiter=opts=>new JupiterClient(opts),
+    createPriceBook=opts=>new SolanaPriceBook(opts),sleep=wait,confirmationMs=18000}={}) {
+    Object.assign(this,{loadSigner,createConnection,createJupiter,createPriceBook,sleep,confirmationMs});
     this.analyses=new Map();this.endpoints=new Map();this.walletHoldings=new Map();
   }
   async init({rpcUrls=[DEFAULT_RPC],vaultDirectory=join(homedir(),'projects/tttbot/WalletVault/private'),
@@ -343,7 +345,7 @@ export class SolanaRuntime {
       }
     }
   }
-  async portfolio({discoverHoldings=false}={}) {
+  async portfolio({discoverHoldings=false,credentialsFile,proxy}={}) {
     if(!this.signer)throw fail('NOT_INITIALIZED','Solana wallet is not initialized');
     const refresh=discoverHoldings?this.refreshWalletHoldings():null;
     const orders=this.mine().slice().reverse().slice(0,100);
@@ -375,7 +377,16 @@ export class SolanaRuntime {
           :{...known,...live});
       }
     }
-    return {account:String(this.signer.publicKey),holdings:[...inventory.values()],orders,blocked:[],
+    const holdings=[...inventory.values()];
+    if(discoverHoldings&&holdings.length) {
+      const config=JSON.stringify([credentialsFile||'',proxy||'']);
+      if(this.priceConfig!==config){this.priceBook=this.createPriceBook({credentialsFile,proxy});this.priceConfig=config;}
+      const positive=holdings.filter(row=>/[1-9]/.test(row.balanceRaw??''));
+      const recent=new Set(orders.map(order=>order.token));
+      const mints=positive.filter(row=>recent.has(row.token)).concat(positive.filter(row=>!recent.has(row.token))).map(row=>row.token);
+      await this.priceBook.refresh(mints);
+    }
+    return {account:String(this.signer.publicKey),holdings:holdings.map(row=>valuedHolding({...row,...this.priceBook?.price(row.token)})),orders,blocked:[],
       walletCoverage:this.walletCoverage?[this.walletCoverage]:[]};
   }
 }

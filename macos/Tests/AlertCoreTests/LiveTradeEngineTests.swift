@@ -271,7 +271,7 @@ final class LiveTradeEngineTests: XCTestCase {
           id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
           case "$line" in
             *'"solana:portfolio"'*discoverHoldings*true*|*discoverHoldings*true*'"solana:portfolio"'*) printf '{"id":"%s","ok":true,"result":{"holdings":[{"chainId":-101,"token":"MINT","balance":"2","balanceRaw":"2000000","sellableBalance":"0","sellableRaw":"0"}],"walletCoverage":[{"chainId":-101,"status":"ready","source":"Solana RPC"}]}}\n' "$id" ;;
-            *'"portfolio"'*discoverHoldings*true*|*discoverHoldings*true*'"portfolio"'*) printf '{"id":"%s","ok":true,"result":{"holdings":[{"chainId":56,"token":"0x000000000000000000000000000000000000000a","balance":"0.000001","inventorySource":"OKX","risky":true}],"walletCoverage":[{"chainId":56,"status":"partial","source":"OKX"}]}}\n' "$id" ;;
+            *'"portfolio"'*discoverHoldings*true*|*discoverHoldings*true*'"portfolio"'*) printf '{"id":"%s","ok":true,"result":{"holdings":[{"chainId":56,"token":"0x000000000000000000000000000000000000000a","balance":"0.000001","inventorySource":"OKX","valueUsdCents":"10","priceSource":"OKX"}],"walletCoverage":[{"chainId":56,"status":"partial","source":"OKX"}]}}\n' "$id" ;;
             *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
           esac
         done
@@ -283,13 +283,26 @@ final class LiveTradeEngineTests: XCTestCase {
         let snapshot = await engine.portfolio(chainId: nil, settings: settings, discoverHoldings: true)
         let bsc = try XCTUnwrap(snapshot.holdings.first { $0.chainId == 56 })
         XCTAssertTrue(bsc.hasPositiveBalance)
-        XCTAssertTrue(bsc.risky)
+        XCTAssertTrue(bsc.meetsWalletValueFloor)
+        XCTAssertEqual(bsc.estimatedUSDDisplay, "$0.10")
+        XCTAssertEqual(bsc.priceSource, "OKX")
         XCTAssertEqual(bsc.buyCount, 0)
         let sol = try XCTUnwrap(snapshot.holdings.first { $0.chainId == TradeChain.solanaTradeId })
         XCTAssertEqual(sol.token, mint)
         XCTAssertFalse(sol.canSellFromWallet)
+        XCTAssertNil(sol.estimatedUSDDisplay)
+        XCTAssertFalse(sol.meetsWalletValueFloor)
         XCTAssertEqual(snapshot.walletCoverage.map(\.status), ["partial", "ready"])
         XCTAssertTrue(snapshot.orders.isEmpty)
+    }
+
+    func testValuationFloorDoesNotShowDustOrTreatUnknownAsZero() {
+        let dust = PortfolioHolding(chainId: 56, token: "A", balance: "2000", valueUsdCents: "9")
+        XCTAssertTrue(dust.hasPositiveBalance)
+        XCTAssertFalse(dust.meetsWalletValueFloor)
+        XCTAssertEqual(dust.estimatedUSDDisplay, "$0.09")
+        XCTAssertFalse(PortfolioHolding(chainId: 56, token: "A", balance: "2000", valueUsdCents: "09").meetsWalletValueFloor)
+        XCTAssertEqual(PortfolioHolding(chainId: 56, token: "A", balance: "1", valueUsdCents: "101").estimatedUSDDisplay, "$1.01")
     }
 
     func testQuickPasteParserAndPaymentAssetAmountsManagement() throws {

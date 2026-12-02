@@ -408,7 +408,10 @@ public actor LiveTradeEngine: TradeEngine {
                     inventoryStale: item["inventoryStale"] as? Bool ?? false,
                     risky: item["risky"] as? Bool ?? false,
                     sellableRaw: item["sellableRaw"] as? String,
-                    sellableBalance: item["sellableBalance"] as? String
+                    sellableBalance: item["sellableBalance"] as? String,
+                    valueUsdCents: item["valueUsdCents"] as? String,
+                    priceSource: item["priceSource"] as? String ?? "",
+                    priceStale: item["priceStale"] as? Bool ?? false
                 )
             }
             let orderRows = row["orders"] as? [[String: Any]] ?? []
