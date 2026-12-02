@@ -260,6 +260,38 @@ final class LiveTradeEngineTests: XCTestCase {
         XCTAssertEqual(cancelled.status, "confirmed")
     }
 
+    func testWalletPortfolioCombinesExternalAssetsAndCoverageAcrossChains() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("worker.sh")
+        let mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        let source = #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+          case "$line" in
+            *'"solana:portfolio"'*discoverHoldings*true*|*discoverHoldings*true*'"solana:portfolio"'*) printf '{"id":"%s","ok":true,"result":{"holdings":[{"chainId":-101,"token":"MINT","balance":"2","balanceRaw":"2000000","sellableBalance":"0","sellableRaw":"0"}],"walletCoverage":[{"chainId":-101,"status":"ready","source":"Solana RPC"}]}}\n' "$id" ;;
+            *'"portfolio"'*discoverHoldings*true*|*discoverHoldings*true*'"portfolio"'*) printf '{"id":"%s","ok":true,"result":{"holdings":[{"chainId":56,"token":"0x000000000000000000000000000000000000000a","balance":"0.000001","inventorySource":"OKX","risky":true}],"walletCoverage":[{"chainId":56,"status":"partial","source":"OKX"}]}}\n' "$id" ;;
+            *) printf '{"id":"%s","ok":true,"result":{}}\n' "$id" ;;
+          esac
+        done
+        """#.replacingOccurrences(of: "MINT", with: mint)
+        try source.write(to: script, atomically: true, encoding: .utf8)
+        let engine = LiveTradeEngine(executable: URL(fileURLWithPath: "/bin/sh"), script: script, registryURL: dir)
+        var settings = TradeSettings(walletVaultDirectory: dir.path)
+        settings.setProfile(ChainTradeProfile(rpcUrl: "https://example.invalid", quickAmounts: ["0.1"]), for: .bsc)
+        let snapshot = await engine.portfolio(chainId: nil, settings: settings, discoverHoldings: true)
+        let bsc = try XCTUnwrap(snapshot.holdings.first { $0.chainId == 56 })
+        XCTAssertTrue(bsc.hasPositiveBalance)
+        XCTAssertTrue(bsc.risky)
+        XCTAssertEqual(bsc.buyCount, 0)
+        let sol = try XCTUnwrap(snapshot.holdings.first { $0.chainId == TradeChain.solanaTradeId })
+        XCTAssertEqual(sol.token, mint)
+        XCTAssertFalse(sol.canSellFromWallet)
+        XCTAssertEqual(snapshot.walletCoverage.map(\.status), ["partial", "ready"])
+        XCTAssertTrue(snapshot.orders.isEmpty)
+    }
+
     func testQuickPasteParserAndPaymentAssetAmountsManagement() throws {
         let token = "0x1234567890abcdef1234567890abcdef12345678"
         let tx = "0x" + String(repeating: "a1b2c3d4", count: 8)

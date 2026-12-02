@@ -13,6 +13,7 @@ import { flapSwap } from './flap.mjs';
 import { NativeDexClient } from './native-dex.mjs';
 import { AutoDexClient } from './auto-dex.mjs';
 import { KyberClient } from './kyber.mjs';
+import { EvmWalletHoldings, mergeWalletHoldings } from './wallet-holdings.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const hex = n => `0x${BigInt(n).toString(16)}`;
@@ -200,8 +201,18 @@ export class TradeRuntime {
     if (!this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
     return { intents: this.journal.entries.filter(e => e.wallet === this.address && (chainId == null || e.chainId === chainId)).map(e => ({ ...e })) };
   }
-  async portfolio({ chainId } = {}) {
+  async portfolio({ chainId, discoverHoldings=false, credentialsFile, proxy } = {}) {
     if (!this.signer || !this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
+    const ids=[...this.chains.keys()].filter(id=>chainId==null||id===chainId);
+    const optionsKey=JSON.stringify([credentialsFile||'',proxy||'']);
+    if(discoverHoldings&&(!this.walletHoldings||this.walletHoldingsConfig!==optionsKey)) {
+      let client;
+      this.walletHoldings=new EvmWalletHoldings({proxy,client:()=>client??=this.createOuter({
+        ...(credentialsFile?{envPath:credentialsFile}:{}),...(proxy?{proxy}:{})
+      })});
+      this.walletHoldingsConfig=optionsKey;
+    }
+    const refresh=discoverHoldings?this.walletHoldings.refresh(this.address,ids):null;
     const mine = this.journal.entries.filter(e => e.wallet === this.address && (chainId == null || e.chainId === chainId));
     const orders = mine.slice().reverse().slice(0, 100).map(e => ({
       intentId: e.intentId,
@@ -253,13 +264,13 @@ export class TradeRuntime {
     const candidates = [...tokenMap.values()]
       .sort((a, b) => (b.lastActivityAt || '').localeCompare(a.lastActivityAt || ''))
       .slice(0, 40);
-    const holdings = await Promise.all(candidates.map(async item => {
+    const knownHoldings = await Promise.all(candidates.map(async item => {
       const pool = this.chains.get(item.chainId);
       if (!pool) return { ...item, symbol: '', decimals: null, balance: null, balanceRaw: null, balanceError: 'CHAIN_NOT_CONFIGURED' };
       try {
         const [rawBal, decRaw, sym] = await Promise.all([
           this.readUint(pool, item.token, 'balanceOf', [this.address]),
-          this.readUint(pool, item.token, 'decimals', []).catch(() => 18n),
+          this.readUint(pool, item.token, 'decimals', []),
           pool.call('eth_call', [{ to: item.token, data: erc20.encodeFunctionData('symbol', []) }, 'latest'])
             .then(res => String(erc20.decodeFunctionResult('symbol', res)[0]).slice(0, 24))
             .catch(() => '')
@@ -277,16 +288,19 @@ export class TradeRuntime {
         return { ...item, symbol: '', decimals: null, balance: null, balanceRaw: null, balanceError: 'BALANCE_UNAVAILABLE' };
       }
     }));
+    await refresh;
+    const inventory=this.walletHoldings?.snapshot(ids);
+    const holdings=mergeWalletHoldings(knownHoldings,inventory?.holdings??[]);
     holdings.sort((a, b) => {
-      const aPos = a.balanceRaw && BigInt(a.balanceRaw) > 0n ? 1 : 0;
-      const bPos = b.balanceRaw && BigInt(b.balanceRaw) > 0n ? 1 : 0;
+      const aPos = /[1-9]/.test(a.balanceRaw??a.balance??'') ? 1 : 0;
+      const bPos = /[1-9]/.test(b.balanceRaw??b.balance??'') ? 1 : 0;
       if (aPos !== bPos) return bPos - aPos;
       return (b.lastActivityAt || '').localeCompare(a.lastActivityAt || '');
     });
     const blocked = [...this.blocked.entries()]
       .filter(([cid]) => chainId == null || cid === chainId)
       .map(([cid, info]) => ({ chainId: cid, txHash: info.hash, kind: info.kind }));
-    return { account: this.address, holdings, orders, blocked };
+    return { account: this.address, holdings, orders, blocked, walletCoverage:inventory?.coverage??[] };
   }
   async status({ chainId, txHash } = {}) {
     const pool = this.pool(chainId);

@@ -29,7 +29,7 @@ public protocol TradeEngine: Sendable {
 
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus?
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord]
-    func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot
+    func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool) async -> TradePortfolioSnapshot
     func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
     func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
 }
@@ -43,7 +43,10 @@ public extension TradeEngine {
     func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String { "估值不可用" }
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
-    func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot { TradePortfolioSnapshot() }
+    func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
+        await portfolio(chainId: chainId, settings: settings, discoverHoldings: false)
+    }
+    func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool) async -> TradePortfolioSnapshot { TradePortfolioSnapshot() }
     func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
         TxReplacementResult(success: false, status: "unsupported", message: "当前引擎不支持加速")
     }

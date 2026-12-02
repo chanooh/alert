@@ -31,7 +31,8 @@ struct TradeDeskView: View {
 
     @State private var subTab: PortfolioSubTab = .holdings
     @State private var orderFilter: OrderStatusFilter = .all
-    @State private var onlyPositiveHoldings = false
+    @State private var onlyPositiveHoldings = true
+    @State private var showWalletCoverage = false
     @State private var chainFilterId: Int? = nil
     @State private var busyTxHash: String?
     @State private var inspectionTarget: (chainId: Int, txHash: String, result: UnresolvedInspection)?
@@ -109,7 +110,7 @@ struct TradeDeskView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("重试") {
-                                Task { await appState.refreshPortfolio() }
+                                Task { await appState.refreshPortfolio(discoverHoldings: true) }
                             }
                             .controlSize(.small)
                         }
@@ -135,7 +136,7 @@ struct TradeDeskView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .onAppear {
-            Task { await appState.refreshPortfolio() }
+            Task { await appState.refreshWalletPortfolioIfNeeded() }
         }
         .alert(
             "确认取消此待确认交易？",
@@ -247,7 +248,7 @@ struct TradeDeskView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Picker("", selection: $subTab) {
-                    Text("持仓代币 (\(appState.portfolio.holdings.count))").tag(PortfolioSubTab.holdings)
+                    Text("持仓代币 (\(filteredHoldings.count))").tag(PortfolioSubTab.holdings)
                     Text("最近订单 (\(appState.portfolio.orders.count))").tag(PortfolioSubTab.orders)
                 }
                 .pickerStyle(.segmented)
@@ -275,7 +276,7 @@ struct TradeDeskView: View {
                 }
 
                 Button {
-                    Task { await appState.refreshPortfolio() }
+                    Task { await appState.refreshPortfolio(discoverHoldings: true) }
                 } label: {
                     if appState.isLoadingPortfolio {
                         ProgressView().controlSize(.small)
@@ -287,6 +288,7 @@ struct TradeDeskView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(appState.isLoadingPortfolio)
+                .help("刷新钱包代币余额")
             }
 
             HStack(spacing: 8) {
@@ -367,12 +369,55 @@ struct TradeDeskView: View {
                 }
             }
 
-            if subTab == .holdings && showAddWatchBar {
-                addWatchBarView
+            if subTab == .holdings {
+                walletCoverageRow
+                if showAddWatchBar { addWatchBarView }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var walletCoverageRow: some View {
+        let coverage = appState.portfolio.walletCoverage
+        if let updated = appState.walletRefreshDate {
+            let incomplete = coverage.filter { !$0.isComplete }
+            HStack(spacing: 8) {
+                Label(updated.formatted(date: .omitted, time: .shortened), systemImage: "clock")
+                    .help("最近一次钱包持仓扫描")
+                Spacer()
+                if !coverage.isEmpty {
+                    Button {
+                        showWalletCoverage.toggle()
+                    } label: {
+                        Label(incomplete.isEmpty ? "已扫描 \(coverage.count) 条链" : "\(incomplete.count) 条链未查全",
+                              systemImage: incomplete.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(incomplete.isEmpty ? Color.secondary : Color.orange)
+                    .popover(isPresented: $showWalletCoverage, arrowEdge: .bottom) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(coverage) { item in
+                                    HStack {
+                                        Text(appState.config.trade.chainDisplayName(chainId: item.chainId))
+                                        Spacer()
+                                        Text(item.isComplete ? item.source : item.status == "unsupported" ? "无资产索引" :
+                                            item.status == "partial" ? "只读到部分资产" : "暂未查到")
+                                            .foregroundStyle(item.isComplete ? Color.secondary : Color.orange)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                        }
+                        .frame(width: 250, height: min(300, CGFloat(coverage.count * 24 + 24)))
+                    }
+                }
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+        }
     }
 
     private var addWatchBarView: some View {
@@ -429,13 +474,8 @@ struct TradeDeskView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
-                    Text(appState.portfolio.holdings.isEmpty ? "暂无交易持仓记录" : "当前筛选下无持仓")
+                    Text(appState.isLoadingPortfolio ? "正在查询钱包持仓…" : "当前没有可显示的持仓")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("在左侧粘贴任意 CA 或 TxHash 下单后会自动汇总在这里；也可点上方「添加持仓」跟踪脚本买入的代币。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
@@ -672,21 +712,31 @@ private struct HoldingRowCard: View {
                         Text(formatBalance(balance))
                             .font(.system(size: 13.5, weight: .bold, design: .monospaced))
                             .foregroundStyle(holding.hasPositiveBalance ? Color(red: 0.16, green: 0.72, blue: 0.38) : .secondary)
+                            .help(balance)
+                    } else if let raw = holding.balanceRaw {
+                        Text("\(raw) 原始单位").font(.system(size: 11, design: .monospaced)).lineLimit(1)
                     } else {
                         Text(holding.balanceError == "CHAIN_NOT_CONFIGURED" ? "链未配置 RPC" : "余额查询失败")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
+                    if let sellable = holding.sellableBalance, holding.sellableRaw != holding.balanceRaw {
+                        Text("可卖 \(formatBalance(sellable))").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    if holding.inventoryStale || holding.risky {
+                        Text(holding.risky ? "索引标记风险" : "上次余额").font(.system(size: 10.5)).foregroundStyle(.orange)
+                    }
                     if let valuationText {
                         Text(valuationText)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.orange)
-                    } else if holding.hasPositiveBalance {
+                    } else if holding.canSellFromWallet && holding.hasPositiveBalance {
                         Text("约 — \(nativeSymbol)（待估价）")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
-                    Text("买 \(holding.buyCount) · 卖 \(holding.sellCount)")
+                    Text(holding.buyCount == 0 && holding.sellCount == 0 && !holding.inventorySource.isEmpty ?
+                        holding.inventorySource : "买 \(holding.buyCount) · 卖 \(holding.sellCount)")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
@@ -702,6 +752,7 @@ private struct HoldingRowCard: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(red: 0.90, green: 0.36, blue: 0.22))
                 .controlSize(.small)
+                .disabled(!holding.canSellFromWallet)
 
                 if let onSellInner {
                     Button {
@@ -712,6 +763,7 @@ private struct HoldingRowCard: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(!holding.canSellFromWallet)
                 }
 
                 Button {
@@ -723,7 +775,7 @@ private struct HoldingRowCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                if holding.hasPositiveBalance {
+                if holding.hasPositiveBalance && holding.canSellFromWallet {
                     Button("查估值", action: onQueryValuation)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -748,6 +800,11 @@ private struct HoldingRowCard: View {
 
     private func formatBalance(_ raw: String) -> String {
         guard let dot = raw.firstIndex(of: ".") else { return raw }
+        if raw[..<dot] == "0", let first = raw[raw.index(after: dot)...].firstIndex(where: { $0 != "0" }),
+           raw.distance(from: dot, to: first) > 6 {
+            let end = raw.index(first, offsetBy: 5, limitedBy: raw.endIndex) ?? raw.endIndex
+            return String(raw[..<end])
+        }
         let fracEnd = raw.index(dot, offsetBy: min(7, raw.distance(from: dot, to: raw.endIndex)))
         return String(raw[..<fracEnd])
     }

@@ -527,7 +527,7 @@ struct SettingsSheetView: View {
                     }
 
                     LabeledField(
-                        "\(editingChain.displayName) RPC 地址（逗号分隔；留空使用\(editingChain == .solana ? "公开主网节点" : " runtime.json")）",
+                        "\(editingChain.displayName) RPC 地址（逗号分隔；留空沿用 runtime.json）",
                         placeholder: "https://..., https://...",
                         text: $editingRpcUrl
                     )

@@ -31,7 +31,7 @@ export class OuterDexClient {
     catch { throw new RuntimeError('DEX_CONFIG', 'Invalid OKX proxy URL'); }
     this.requestOverride = request; this.chainCache = new Map();
   }
-  async request(path, params = {}) {
+  async request(path, params = {}, {maxBytes=2_000_000, timeoutMs=12000}={}) {
     if (this.requestOverride) return this.requestOverride(path, params);
     this.auth ??= credentials(this.envPath);
     const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, String(v)])).toString();
@@ -41,10 +41,14 @@ export class OuterDexClient {
     const headers = { 'OK-ACCESS-KEY':this.auth.OKX_API_KEY, 'OK-ACCESS-SIGN':signature,
       'OK-ACCESS-TIMESTAMP':timestamp, 'OK-ACCESS-PASSPHRASE':this.auth.OKX_PASSPHRASE };
     return new Promise((resolve, reject) => {
-      const req = https.get(`https://web3.okx.com${requestPath}`, { agent:this.agent, headers, timeout:12000 }, res => {
+      const req = https.get(`https://web3.okx.com${requestPath}`, { agent:this.agent, headers, signal:AbortSignal.timeout(timeoutMs) }, res => {
         let body='';
         res.setEncoding('utf8');
-        res.on('data', chunk => { body += chunk; if (body.length > 2_000_000) req.destroy(); });
+        res.on('data', chunk => {
+          body += chunk;
+          if(body.length>maxBytes){reject(new RuntimeError('DEX_UNAVAILABLE','OKX response exceeded size limit'));req.destroy();}
+        });
+        res.on('error',()=>reject(new RuntimeError('DEX_UNAVAILABLE','OKX response interrupted')));
         res.on('end', () => {
           try {
             const value = JSON.parse(body);
@@ -55,7 +59,6 @@ export class OuterDexClient {
           } catch { reject(new RuntimeError('DEX_UNAVAILABLE', 'Invalid OKX response')); }
         });
       });
-      req.on('timeout', () => req.destroy());
       req.on('error', () => reject(new RuntimeError('DEX_UNAVAILABLE', 'OKX connection failed')));
     });
   }

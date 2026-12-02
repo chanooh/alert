@@ -73,6 +73,9 @@ final class AppState: ObservableObject {
     @Published var tradeDeskSeed: TradeDeskSeed?
     @Published var portfolio: TradePortfolioSnapshot = TradePortfolioSnapshot()
     @Published var isLoadingPortfolio: Bool = false
+    @Published private(set) var walletRefreshDate: Date?
+    private var walletRefreshAttempt: Date?
+    private var queuedPortfolioSync = false
     @Published var selectedFilter: InboxFilter = .all
     @Published var searchQuery: String = ""
     @Published var selectedAlertId: String?
@@ -370,11 +373,36 @@ final class AppState: ObservableObject {
         await tradeEngine.transactionHistory(chainId: chainId, token: token, settings: settings)
     }
 
-    func refreshPortfolio(chainId: Int? = nil) async {
+    func refreshWalletPortfolioIfNeeded() async {
+        guard walletRefreshAttempt.map({ Date().timeIntervalSince($0) >= 90 }) ?? true else { return }
+        await refreshPortfolio(discoverHoldings: true)
+    }
+
+    func refreshPortfolio(chainId: Int? = nil, discoverHoldings: Bool = false) async {
+        guard !isLoadingPortfolio else {
+            if !discoverHoldings { queuedPortfolioSync = true }
+            return
+        }
         isLoadingPortfolio = true
-        let snap = await tradeEngine.portfolio(chainId: chainId, settings: config.trade)
-        portfolio = snap
+        if discoverHoldings { walletRefreshAttempt = Date() }
+        let settings = config.trade
+        let snap = await tradeEngine.portfolio(chainId: chainId, settings: settings, discoverHoldings: discoverHoldings)
+        if config.trade == settings {
+            if let error = snap.error {
+                portfolio = TradePortfolioSnapshot(account: portfolio.account, holdings: portfolio.holdings, orders: portfolio.orders,
+                    blocked: portfolio.blocked, error: error, walletCoverage: portfolio.walletCoverage)
+            } else {
+                if discoverHoldings { walletRefreshDate = Date() }
+                let coverage = snap.walletCoverage.isEmpty && !discoverHoldings ? portfolio.walletCoverage : snap.walletCoverage
+                portfolio = TradePortfolioSnapshot(account: snap.account, holdings: snap.holdings, orders: snap.orders,
+                    blocked: snap.blocked, walletCoverage: coverage)
+            }
+        }
         isLoadingPortfolio = false
+        if queuedPortfolioSync {
+            queuedPortfolioSync = false
+            await refreshPortfolio()
+        }
     }
 
     func speedUpTransaction(chainId: Int, txHash: String, gasBumpBps: Int = 13000) async -> TxReplacementResult {

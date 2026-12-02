@@ -53,10 +53,37 @@ const safeLamports = n => {
 };
 const noHash = ()=>fail('INVALID_ARGUMENT','Transaction is not in the Solana order journal');
 
+export function splWalletHoldings(rows, owner, program) {
+  const tokens=new Map(), seen=new Set();
+  let partial=false;
+  for(const row of rows) {
+    try {
+      const info=row.account?.data?.parsed?.info, account=String(row.pubkey);
+      if(!info||info.owner!==String(owner)||!program.equals(row.account.owner))throw Error('Invalid account');
+      if(seen.has(account))continue;
+      seen.add(account);
+      const mint=pubkey(info.mint), decimals=info.tokenAmount.decimals, amount=u64(info.tokenAmount.amount);
+      if(!Number.isInteger(decimals)||decimals<0||decimals>255)throw Error('Invalid mint precision');
+      if(amount===0n)continue;
+      const token=String(mint), previous=tokens.get(token)??{decimals,balance:0n,sellable:0n};
+      if(previous.decimals!==decimals)throw Error('Inconsistent mint precision');
+      previous.balance+=amount;
+      if(token!==SOL&&info.state==='initialized'&&account===String(getAssociatedTokenAddressSync(mint,owner,false,program)))previous.sellable+=amount;
+      tokens.set(token,previous);
+    } catch { partial=true; }
+  }
+  const holdings=new Map([...tokens].map(([token,{decimals,balance,sellable}])=>[token,{
+    chainId:SOLANA,token,decimals,symbol:token===SOL?'WSOL':symbolFor(token),balance:formatUnitsExact(balance,decimals),
+    balanceRaw:String(balance),sellableRaw:String(sellable),sellableBalance:formatUnitsExact(sellable,decimals),
+    inventorySource:'Solana RPC'
+  }]));
+  return {holdings,partial};
+}
+
 export class SolanaRuntime {
   constructor({loadSigner=vaultSigner,createConnection=connectionFor,createJupiter=opts=>new JupiterClient(opts),sleep=wait,confirmationMs=18000}={}) {
     Object.assign(this,{loadSigner,createConnection,createJupiter,sleep,confirmationMs});
-    this.analyses=new Map();this.endpoints=new Map();
+    this.analyses=new Map();this.endpoints=new Map();this.walletHoldings=new Map();
   }
   async init({rpcUrls=[DEFAULT_RPC],vaultDirectory=join(homedir(),'projects/tttbot/WalletVault/private'),
     stateDirectory=join(homedir(),'Library/Application Support/Alert/TradeRuntime/Solana')}={}) {
@@ -296,7 +323,29 @@ export class SolanaRuntime {
       return {...entry};
     });
   }
-  async portfolio() {
+  async refreshWalletHoldings() {
+    const owner=this.signer.publicKey, programs=[TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID];
+    const results=await Promise.allSettled(programs.map(program=>this.read(async rpc=>{
+      const {value}=await rpc.getParsedTokenAccountsByOwner(owner,{programId:program},'confirmed');
+      if(!Array.isArray(value))throw Error('Invalid Solana token inventory');
+      return splWalletHoldings(value,owner,program);
+    })));
+    const ready=results.filter(x=>x.status==='fulfilled'&&!x.value.partial).length;
+    this.walletCoverage={chainId:SOLANA,source:'Solana RPC',
+      status:ready===results.length?'ready':results.every(x=>x.status==='rejected')?'unavailable':'partial'};
+    for(const [i,result] of results.entries()) {
+      const key=String(programs[i]), previous=this.walletHoldings.get(key)??new Map();
+      if(result.status==='fulfilled'&&!result.value.partial)this.walletHoldings.set(key,result.value.holdings);
+      else {
+        const old=[...previous].map(([k,row])=>[k,{...row,inventoryStale:true}]);
+        const fresh=result.status==='fulfilled'?result.value.holdings:[];
+        this.walletHoldings.set(key,new Map([...old,...fresh]));
+      }
+    }
+  }
+  async portfolio({discoverHoldings=false}={}) {
+    if(!this.signer)throw fail('NOT_INITIALIZED','Solana wallet is not initialized');
+    const refresh=discoverHoldings?this.refreshWalletHoldings():null;
     const orders=this.mine().slice().reverse().slice(0,100);
     const pending=orders.filter(x=>!terminal.has(x.status)).slice(0,5);
     await Promise.allSettled(pending.map(x=>this.status({txHash:x.txHash})));
@@ -308,12 +357,25 @@ export class SolanaRuntime {
       if(!terminal.has(order.status))item.pendingCount++;
       tokens.set(order.token,item);
     }
-    const holdings=await Promise.all([...tokens.values()].slice(0,40).map(async item=>{
+    await refresh;
+    const inventory=new Map([...this.walletHoldings.values()].flatMap(rows=>[...rows]));
+    const knownHoldings=await Promise.all([...tokens.values()].slice(0,40).map(async item=>{
       try {return await this.read(async rpc=>{
         const asset=await this.asset(rpc,item.token), amount=await this.tokenBalance(rpc,asset);
         return {...item,symbol:asset.symbol,balanceRaw:String(amount),balance:formatUnitsExact(amount,asset.decimals),decimals:asset.decimals};
       });} catch {return {...item,balanceError:'SOLANA_BALANCE_UNAVAILABLE'};}
     }));
-    return {account:String(this.signer.publicKey),holdings,orders,blocked:[]};
+    for(const known of knownHoldings) {
+      const live=inventory.get(known.token);
+      if(!live)inventory.set(known.token,known);
+      else if(known.balanceRaw==null)inventory.set(known.token,{...known,...live});
+      else {
+        const updateATA=!discoverHoldings&&live.sellableRaw===live.balanceRaw;
+        inventory.set(known.token,updateATA?{...live,...known,sellableRaw:known.balanceRaw,sellableBalance:known.balance,symbol:known.symbol||live.symbol}
+          :{...known,...live});
+      }
+    }
+    return {account:String(this.signer.publicKey),holdings:[...inventory.values()],orders,blocked:[],
+      walletCoverage:this.walletCoverage?[this.walletCoverage]:[]};
   }
 }

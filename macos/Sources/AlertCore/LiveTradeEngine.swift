@@ -350,9 +350,13 @@ public actor LiveTradeEngine: TradeEngine {
         } catch { return [] }
     }
 
-    public func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
+    public func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool = false) async -> TradePortfolioSnapshot {
         do {
-            var params: [String: Any] = [:]
+            var params: [String: Any] = ["discoverHoldings": discoverHoldings]
+            if discoverHoldings {
+                params["credentialsFile"] = (settings.outerCredentialsFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                params["proxy"] = (settings.outerProxyURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             if let chainId { params["chainId"] = chainId }
             func readPortfolio(_ id: Int) async throws -> [String: Any] {
                 try await ensureChain(id, settings)
@@ -373,6 +377,11 @@ public actor LiveTradeEngine: TradeEngine {
                         let date = key == "orders" ? "createdAt" : "lastActivityAt"
                         combined[key] = items.sorted { ($0[date] as? String ?? "") > ($1[date] as? String ?? "") }
                     }
+                    combined["walletCoverage"] = (evm["walletCoverage"] as? [[String: Any]] ?? []) + (sol["walletCoverage"] as? [[String: Any]] ?? [])
+                } else if discoverHoldings {
+                    let missingIds = sol == nil ? [TradeChain.solanaTradeId] : ((try? configuration(settings))?.chains.map(\.chainId) ?? [])
+                    combined["walletCoverage"] = (combined["walletCoverage"] as? [[String: Any]] ?? []) +
+                        missingIds.map { ["chainId": $0, "status": "unavailable", "source": ""] }
                 }
                 row = combined
             }
@@ -394,7 +403,12 @@ public actor LiveTradeEngine: TradeEngine {
                     lastActivityAt: item["lastActivityAt"] as? String ?? "",
                     lastEntry: item["lastEntry"] as? String ?? "",
                     lastRoute: item["lastRoute"] as? String ?? "",
-                    lastSourceTxHash: item["lastSourceTxHash"] as? String ?? ""
+                    lastSourceTxHash: item["lastSourceTxHash"] as? String ?? "",
+                    inventorySource: item["inventorySource"] as? String ?? "",
+                    inventoryStale: item["inventoryStale"] as? Bool ?? false,
+                    risky: item["risky"] as? Bool ?? false,
+                    sellableRaw: item["sellableRaw"] as? String,
+                    sellableBalance: item["sellableBalance"] as? String
                 )
             }
             let orderRows = row["orders"] as? [[String: Any]] ?? []
@@ -431,7 +445,11 @@ public actor LiveTradeEngine: TradeEngine {
                       let kind = item["kind"] as? String else { return nil }
                 return BlockedChainEntry(chainId: cid, txHash: hash, kind: kind)
             }
-            return TradePortfolioSnapshot(account: account, holdings: holdings, orders: orders, blocked: blocked)
+            let coverage = (row["walletCoverage"] as? [[String: Any]] ?? []).compactMap { result -> WalletCoverage? in
+                guard let id = result["chainId"] as? Int, let status = result["status"] as? String else { return nil }
+                return WalletCoverage(chainId: id, status: status, source: result["source"] as? String ?? "")
+            }
+            return TradePortfolioSnapshot(account: account, holdings: holdings, orders: orders, blocked: blocked, walletCoverage: coverage)
         } catch {
             return TradePortfolioSnapshot(error: error.localizedDescription)
         }
@@ -491,9 +509,22 @@ public actor LiveTradeEngine: TradeEngine {
         let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
         let urls = settings.profile(for: .solana).rpcUrl.split(whereSeparator: { $0 == "," || $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let registryURLs = registryChains().first { $0["name"] as? String == "solana" }
+            .flatMap { $0["endpoints"] as? [[String: Any]] }?.compactMap { $0["url"] as? String } ?? []
+        var seen = Set<String>()
+        let endpoints = (urls + registryURLs).filter { raw in
+            guard let url = URL(string: raw), url.scheme == "https" || url.scheme == "http", url.host != nil else { return false }
+            return seen.insert(raw).inserted
+        }
         var args: [String: Any] = ["vaultDirectory": vault]
-        if !urls.isEmpty { args["rpcUrls"] = urls }
+        if !endpoints.isEmpty { args["rpcUrls"] = Array(endpoints.prefix(12)) }
         _ = try await worker.call(method: "solana:init", params: args, timeout: .seconds(20))
+    }
+
+    private func registryChains() -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: registryURL),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return object["chains"] as? [[String: Any]] ?? []
     }
 
     private func ensureInitialized(_ settings: TradeSettings) async throws {
@@ -543,13 +574,9 @@ public actor LiveTradeEngine: TradeEngine {
         let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
         var urlsByID: [Int: [String]] = [:]
         var decimalsByID: [Int: Int] = [:]
-        if let data = try? Data(contentsOf: registryURL),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let rows = object["chains"] as? [[String: Any]] {
-            for row in rows {
-                guard let id = row["chainId"] as? Int, let nodes = row["endpoints"] as? [[String: Any]] else { continue }
-                urlsByID[id] = nodes.compactMap { $0["url"] as? String }
-            }
+        for row in registryChains() {
+            guard let id = row["chainId"] as? Int, let nodes = row["endpoints"] as? [[String: Any]] else { continue }
+            urlsByID[id] = nodes.compactMap { $0["url"] as? String }
         }
         func splitURLs(_ value: String) -> [String] {
             value.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }

@@ -895,12 +895,22 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
     public let lastEntry: String
     public let lastRoute: String
     public let lastSourceTxHash: String
+    public let inventorySource: String
+    public let inventoryStale: Bool
+    public let risky: Bool
+    public let sellableRaw: String?
+    public let sellableBalance: String?
 
     public var id: String { "\(chainId):\(TradeChain.normalizedIdentifier(token, chainId: chainId))" }
 
     public var hasPositiveBalance: Bool {
-        guard let raw = balanceRaw, !raw.isEmpty else { return false }
+        guard let raw = balanceRaw ?? balance, !raw.isEmpty else { return false }
         return raw.contains(where: { "123456789".contains($0) })
+    }
+
+    public var canSellFromWallet: Bool {
+        guard let sellableRaw else { return hasPositiveBalance || balanceError != nil }
+        return sellableRaw.contains(where: { "123456789".contains($0) })
     }
 
     public init(
@@ -917,7 +927,12 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
         lastActivityAt: String = "",
         lastEntry: String = "",
         lastRoute: String = "",
-        lastSourceTxHash: String = ""
+        lastSourceTxHash: String = "",
+        inventorySource: String = "",
+        inventoryStale: Bool = false,
+        risky: Bool = false,
+        sellableRaw: String? = nil,
+        sellableBalance: String? = nil
     ) {
         self.chainId = chainId
         self.token = token
@@ -933,6 +948,11 @@ public struct PortfolioHolding: Identifiable, Equatable, Sendable {
         self.lastEntry = lastEntry
         self.lastRoute = lastRoute
         self.lastSourceTxHash = lastSourceTxHash
+        self.inventorySource = inventorySource
+        self.inventoryStale = inventoryStale
+        self.risky = risky
+        self.sellableRaw = sellableRaw
+        self.sellableBalance = sellableBalance
     }
 }
 
@@ -1030,25 +1050,42 @@ public struct BlockedChainEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct WalletCoverage: Equatable, Sendable, Identifiable {
+    public let chainId: Int
+    public let status: String
+    public let source: String
+    public var id: Int { chainId }
+    public var isComplete: Bool { status == "ready" }
+
+    public init(chainId: Int, status: String, source: String) {
+        self.chainId = chainId
+        self.status = status
+        self.source = source
+    }
+}
+
 public struct TradePortfolioSnapshot: Equatable, Sendable {
     public let account: String
     public let holdings: [PortfolioHolding]
     public let orders: [PortfolioOrder]
     public let blocked: [BlockedChainEntry]
     public let error: String?
+    public let walletCoverage: [WalletCoverage]
 
     public init(
         account: String = "",
         holdings: [PortfolioHolding] = [],
         orders: [PortfolioOrder] = [],
         blocked: [BlockedChainEntry] = [],
-        error: String? = nil
+        error: String? = nil,
+        walletCoverage: [WalletCoverage] = []
     ) {
         self.account = account
         self.holdings = holdings
         self.orders = orders
         self.blocked = blocked
         self.error = error
+        self.walletCoverage = walletCoverage
     }
 }
 
