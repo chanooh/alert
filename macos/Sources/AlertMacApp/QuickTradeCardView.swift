@@ -30,6 +30,11 @@ struct QuickTradeCardView: View {
             }
 
             statusBar
+            if let intent = vm.noticeIntent, intent.route == .outerDex {
+                Label(intent.label, systemImage: "arrow.triangle.swap")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             metricsGrid
 
             if !vm.paymentToken.isEmpty {

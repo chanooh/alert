@@ -69,12 +69,19 @@ struct DetailView: View {
                             EntityRowView(
                                 entity: entity,
                                 onOpenTradeDesk: entity.kind != .url ? {
+                                    let intent = TradeNoticeIntent.resolve(item)
                                     let isSolana = entity.kind == .solanaAddress || entity.kind == .solanaTx
-                                    let inferredId = isSolana ? TradeChain.solanaTradeId : item.trade?.chainId
+                                    let inferredId = isSolana ? TradeChain.solanaTradeId : (intent?.chainId ?? item.trade?.chainId)
                                         ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
                                         ?? 56
                                     if entity.kind == .evmTx || entity.kind == .solanaTx {
-                                        appState.openTradeDesk(chainId: inferredId, route: .innerCurve, side: .buy, token: "", txHash: entity.value)
+                                        let reference = intent?.sourceHash(in: item)
+                                        let matches = intent?.chainId == inferredId && reference.map {
+                                            TradeChain.normalizedIdentifier($0, chainId: inferredId)
+                                        } == TradeChain.normalizedIdentifier(entity.value, chainId: inferredId)
+                                        appState.openTradeDesk(chainId: inferredId, route: matches ? (intent?.route ?? .innerCurve) : .innerCurve,
+                                            side: matches ? (intent?.side ?? .buy) : .buy,
+                                            token: matches ? (intent?.token(in: item) ?? "") : "", txHash: entity.value)
                                     } else {
                                         appState.openTradeDesk(chainId: inferredId, route: .outerDex, side: .buy, token: entity.value)
                                     }

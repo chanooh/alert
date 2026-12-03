@@ -319,6 +319,11 @@ public enum TradeManualInput {
         return value.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil
     }
 
+    public static func validHash(_ value: String, chainId: Int) -> Bool {
+        if chainId == TradeChain.solanaTradeId { return isBase58(value, bytes: 64) }
+        return value.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+    }
+
     public static func isBase58(_ value: String, bytes: Int) -> Bool {
         guard value.count >= bytes, value.count <= (bytes * 138 / 100 + 1) else { return false }
         let alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".utf8)
@@ -344,7 +349,7 @@ public enum TradeManualInput {
         let hash = rawHash.trimmingCharacters(in: .whitespacesAndNewlines)
         let validToken = Self.validToken(token, chainId: chainId)
         let solana = chainId == TradeChain.solanaTradeId
-        let validHash = solana ? isBase58(hash, bytes: 64) : hash.range(of: "^0x[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+        let validHash = Self.validHash(hash, chainId: chainId)
         guard (chainId > 0 || solana), token.isEmpty || validToken else { return nil }
         if route == .innerCurve { guard validHash else { return nil } }
         else { guard validToken else { return nil } }

@@ -122,6 +122,10 @@ final class TradeCardViewModel: ObservableObject {
         appState?.config.trade ?? TradeSettings()
     }
 
+    var noticeIntent: TradeNoticeIntent? {
+        standaloneMode ? nil : boundAlert.flatMap(TradeNoticeIntent.resolve)
+    }
+
     var detectedInputs: TradeInputCandidates {
         guard let item = boundAlert, !standaloneMode else {
             return TradeInputCandidates(tokenAddresses: [], transactionHashes: [], preferredToken: nil, preferredTransaction: nil)
@@ -237,7 +241,9 @@ final class TradeCardViewModel: ObservableObject {
 
     var hasTrustedTrade: Bool {
         guard let trade = effectiveItem?.trade else { return false }
-        return (routeMode == .outerDex || !trade.txHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return (routeMode == .outerDex
+                ? TradeManualInput.validToken(trade.token, chainId: trade.chainId)
+                : TradeManualInput.validHash(trade.txHash, chainId: trade.chainId))
             && (TradeChain.from(chainId: trade.chainId) != nil || currentTradeSettings.customChain(id: trade.chainId) != nil)
     }
 
@@ -527,29 +533,35 @@ final class TradeCardViewModel: ObservableObject {
         unresolvedHash = ""
         unresolvedResult = nil
 
-        selectedChain = boundAlert?.trade.flatMap { TradeChain.from(chainId: $0.chainId) }
-            ?? boundAlert.flatMap { TradeChain.infer(from: "\($0.title)\n\($0.message)") }
+        let intent = noticeIntent
+        let sourceChainId = intent?.chainId ?? boundAlert?.trade?.chainId
+        selectedCustomChainID = nil
+        if let id = sourceChainId {
+            selectedChain = TradeChain.from(chainId: id)
+            if selectedChain == nil, currentTradeSettings.customChain(id: id) != nil {
+                selectedChain = .custom
+                selectedCustomChainID = id
+            }
+        } else {
+            selectedChain = boundAlert.flatMap { TradeChain.infer(from: "\($0.title)\n\($0.message)") } ?? .bsc
+        }
         let detected = detectedInputs
-        manualToken = detected.preferredToken ?? ""
-        manualTxHash = detected.preferredTransaction ?? ""
-        useManualInput = false
-        routeMode = (boundAlert?.trade != nil || !manualTxHash.isEmpty) ? .innerCurve : (manualToken.isEmpty ? .innerCurve : .outerDex)
+        if let intent, let item = boundAlert {
+            manualToken = intent.token(in: item) ?? ""
+            manualTxHash = intent.sourceHash(in: item) ?? ""
+            routeMode = intent.route
+            useManualInput = intent.route == .outerDex && manualToken.isEmpty
+        } else {
+            manualToken = detected.preferredToken ?? ""
+            manualTxHash = detected.preferredTransaction ?? ""
+            useManualInput = false
+            routeMode = (boundAlert?.trade != nil || !manualTxHash.isEmpty) || manualToken.isEmpty ? .innerCurve : .outerDex
+        }
         outerProvider = currentTradeSettings.resolvedOuterProvider
-        side = .buy
+        side = intent?.side ?? .buy
         slippage = currentTradeSettings.defaultSlippage
         gasPreset = currentTradeSettings.defaultGas
 
-        selectedCustomChainID = nil
-        if let trade = boundAlert?.trade {
-            selectedChain = TradeChain.from(chainId: trade.chainId)
-            if selectedChain == nil, currentTradeSettings.customChain(id: trade.chainId) != nil {
-                selectedChain = .custom
-                selectedCustomChainID = trade.chainId
-            }
-        } else if let item = boundAlert {
-            let inferred = TradeChain.infer(from: "\(item.title)\n\(item.message)")
-            selectedChain = inferred ?? .bsc
-        }
         amountText = activeQuickAmounts.first ?? "0.1"
         refreshBalance()
         triggerAnalyze()

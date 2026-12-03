@@ -503,16 +503,25 @@ final class AppState: ObservableObject {
         }
         nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
 
-        if !localTest, config.trade.autoPrefetchOnAlert,
-           let trade = item.trade, trade.version == 1,
-           !trade.txHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if config.trade.autoPrefetchOnAlert, let intent = TradeNoticeIntent.resolve(item), intent.isReady(in: item) {
             let settings = config.trade
-            if let chain = TradeChain.from(chainId: trade.chainId) ?? (settings.customChain(id: trade.chainId) == nil ? nil : .custom) {
+            let id = intent.chainId
+            let prepared: AlertHistoryItem?
+            if item.trade != nil {
+                prepared = item
+            } else {
+                prepared = TradeManualInput.context(chainId: id, route: intent.route,
+                    token: intent.token(in: item) ?? "", txHash: intent.sourceHash(in: item) ?? "").map {
+                        AlertHistoryItem(id: item.id, level: item.level, title: item.title, message: item.message,
+                                         createdAt: item.createdAt, trade: $0)
+                    }
+            }
+            if let prepared, let chain = TradeChain.from(chainId: id) ?? (settings.customChain(id: id) == nil ? nil : .custom) {
                 let amount = chain == .custom
-                    ? (settings.customChain(id: trade.chainId)?.quickAmounts.first ?? "")
+                    ? (settings.customChain(id: id)?.quickAmounts.first ?? "")
                     : (settings.profile(for: chain).quickAmounts.first ?? "")
                 Task {
-                    _ = await analyzeTrade(for: item, chain: chain, route: .innerCurve, amountText: amount,
+                    _ = await analyzeTrade(for: prepared, chain: chain, route: intent.route, amountText: amount,
                                            slippage: settings.defaultSlippage, gas: settings.defaultGas)
                 }
             }
