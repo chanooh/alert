@@ -16,7 +16,23 @@ import { KyberClient } from './kyber.mjs';
 import { EvmWalletHoldings, mergeWalletHoldings } from './wallet-holdings.mjs';
 import { valuedHolding } from './portfolio-prices.mjs';
 
-const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
+const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function name() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
+const withdrawalTopic = id('Withdrawal(address,uint256)').toLowerCase();
+const WRAPPED_NATIVE_BY_CHAIN = {
+  1: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
+  56: '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c',
+  8453: '0x4200000000000000000000000000000000000006',
+  42161: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1',
+  43114: '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7'
+};
+const QUOTE_TOKENS_BY_CHAIN = {
+  1: new Set(['0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', '0xdac17f958d2ee523a2206206994597c13d831ec7']),
+  56: new Set(['0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', '0x55d398326f99059ff775485246999027b3197955', '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', '0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d']),
+  8453: new Set(['0x4200000000000000000000000000000000000006', '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913']),
+  42161: new Set(['0x82af49447d8a07e3bd95bd0d56f35241523fbab1', '0xaf88d065e77c8cc2239327c5edb3a432268e5831']),
+  43114: new Set(['0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7', '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e'])
+};
+const NATIVE_SYMBOL_BY_CHAIN = { 1: 'ETH', 56: 'BNB', 8453: 'ETH', 42161: 'ETH', 43114: 'AVAX', 196: 'OKB', 999: 'HYPE', 4663: 'ETH', 5042: 'USDC', 99901: 'HYPE', 33002: 'ZRO' };
 const hex = n => `0x${BigInt(n).toString(16)}`;
 const validChain = n => Number.isSafeInteger(n) && n > 0;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -51,7 +67,7 @@ export class TradeRuntime {
       return createWalletLoader({ directory }).load('PRIVATE_KEY', secret => privateKeyToAccount(secret.startsWith('0x') ? secret : `0x${secret}`));
     });
     this.createPool = createPool ?? ((chainId, urls) => new RpcPool(chainId, urls));
-    this.createOuter = createOuter; this.sleep = sleep; this.initPromise = null; this.chains = new Map(); this.analyses = new Map(); this.queues = new Map(); this.nonces = new Map(); this.blocked = new Map();
+    this.createOuter = createOuter; this.sleep = sleep; this.initPromise = null; this.chains = new Map(); this.analyses = new Map(); this.queues = new Map(); this.nonces = new Map(); this.blocked = new Map(); this.tokenMetaCache = new Map();
   }
   async init({ chains, receiptTimeoutMs = 30000, approvalTimeoutMs = 600000, vaultDirectory = '/Users/czl/projects/tttbot/WalletVault/private', stateDirectory = join(homedir(), 'Library/Application Support/Alert/TradeRuntime') } = {}) {
     if (!Array.isArray(chains) || !chains.length || !Number.isInteger(receiptTimeoutMs) || receiptTimeoutMs < 0 || receiptTimeoutMs > 300000 ||
@@ -201,6 +217,121 @@ export class TradeRuntime {
   async intents({ chainId } = {}) {
     if (!this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');
     return { intents: this.journal.entries.filter(e => e.wallet === this.address && (chainId == null || e.chainId === chainId)).map(e => ({ ...e })) };
+  }
+  async readTokenMeta(pool, chainId, address) {
+    const key = `${chainId}:${address.toLowerCase()}`;
+    const cached = this.tokenMetaCache.get(key);
+    if (cached) return cached;
+    const decodeString = (fn, raw) => {
+      try {
+        const value = String(erc20.decodeFunctionResult(fn, raw)[0] ?? '').replace(/\0/g, '').trim();
+        return value.slice(0, 32);
+      } catch {
+        if (typeof raw === 'string' && /^0x[0-9a-fA-F]{64}$/.test(raw)) {
+          return Buffer.from(raw.slice(2), 'hex').toString('utf8').replace(/\0/g, '').trim().slice(0, 32);
+        }
+        return '';
+      }
+    };
+    const [decRaw, symRaw, nameRaw] = await Promise.all([
+      this.readUint(pool, address, 'decimals', []).catch(() => 18n),
+      pool.call('eth_call', [{ to: address, data: erc20.encodeFunctionData('symbol', []) }, 'latest']).catch(() => null),
+      pool.call('eth_call', [{ to: address, data: erc20.encodeFunctionData('name', []) }, 'latest']).catch(() => null)
+    ]);
+    const meta = {
+      decimals: Number(decRaw),
+      symbol: symRaw ? decodeString('symbol', symRaw) : '',
+      name: nameRaw ? decodeString('name', nameRaw) : ''
+    };
+    if (this.tokenMetaCache.size > 256) this.tokenMetaCache.delete(this.tokenMetaCache.keys().next().value);
+    this.tokenMetaCache.set(key, meta);
+    return meta;
+  }
+  async txDigest({ chainId, txHash, wallet, token } = {}) {
+    const pool = this.pool(chainId);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(txHash ?? '')) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid transaction hash');
+    const [tx, receipt] = await Promise.all([
+      pool.call('eth_getTransactionByHash', [txHash]),
+      pool.call('eth_getTransactionReceipt', [txHash])
+    ]);
+    if (!tx || !receipt) throw new RuntimeError('SOURCE_NOT_FOUND', 'Transaction or receipt unavailable');
+    const actor = wallet && /^0x[0-9a-fA-F]{40}$/.test(wallet) ? getAddress(wallet).toLowerCase() : (tx.from ? getAddress(tx.from).toLowerCase() : '');
+    const target = tx.to ? getAddress(tx.to).toLowerCase() : '';
+    const selector = typeof tx.input === 'string' && tx.input.length >= 10 ? tx.input.slice(0, 10).toLowerCase() : '';
+    const txValue = BigInt(tx.value ?? 0);
+    const nativeDecimals = this.nativeDecimals.get(chainId) ?? 18;
+    const nativeSymbol = NATIVE_SYMBOL_BY_CHAIN[chainId] ?? '原生币';
+    const net = new Map();
+    const wrapped = WRAPPED_NATIVE_BY_CHAIN[chainId];
+    let unwrappedNative = 0n;
+    for (const log of receipt.logs ?? []) {
+      const topic0 = log.topics?.[0]?.toLowerCase();
+      if (topic0 === transferTopic && log.topics?.length === 3 && /^0x[0-9a-fA-F]{64}$/.test(log.data ?? '')) {
+        const asset = getAddress(log.address).toLowerCase();
+        const from = `0x${log.topics[1].slice(-40)}`.toLowerCase();
+        const to = `0x${log.topics[2].slice(-40)}`.toLowerCase();
+        const amt = BigInt(log.data);
+        if (from === actor || to === actor) {
+          net.set(asset, (net.get(asset) ?? 0n) + (to === actor ? amt : 0n) - (from === actor ? amt : 0n));
+        }
+      } else if (wrapped && log.address?.toLowerCase() === wrapped && topic0 === withdrawalTopic && /^0x[0-9a-fA-F]{64}$/.test(log.data ?? '')) {
+        unwrappedNative += BigInt(log.data);
+      }
+    }
+    const positives = [...net].filter(([, v]) => v > 0n);
+    const negatives = [...net].filter(([, v]) => v < 0n).map(([a, v]) => [a, -v]);
+    const quotes = QUOTE_TOKENS_BY_CHAIN[chainId] ?? new Set();
+    let targetToken = token && /^0x[0-9a-fA-F]{40}$/.test(token) ? getAddress(token).toLowerCase() : '';
+    if (!targetToken) {
+      const nonQuoteIn = positives.find(([a]) => !quotes.has(a));
+      const nonQuoteOut = negatives.find(([a]) => !quotes.has(a));
+      targetToken = nonQuoteIn?.[0] ?? nonQuoteOut?.[0] ?? positives[0]?.[0] ?? negatives[0]?.[0] ?? '';
+    }
+    const assetsToFetch = [...new Set([targetToken, positives[0]?.[0], negatives[0]?.[0]].filter(Boolean))];
+    const metas = new Map(await Promise.all(assetsToFetch.map(async a => [a, await this.readTokenMeta(pool, chainId, a)])));
+    const targetMeta = targetToken ? metas.get(targetToken) : null;
+    const formatLeg = (asset, raw, estimated = false) => {
+      if (asset === 'native') return { amount: formatUnitsExact(raw, nativeDecimals), symbol: nativeSymbol, asset: '', estimated };
+      const m = metas.get(asset) ?? { decimals: 18, symbol: '' };
+      return { amount: formatUnitsExact(raw, m.decimals), symbol: m.symbol || `${asset.slice(0, 6)}…${asset.slice(-4)}`, asset, estimated };
+    };
+    let outLeg = null;
+    let inLeg = null;
+    if (txValue > 0n) outLeg = formatLeg('native', txValue);
+    else if (negatives.length) {
+      const primaryOut = negatives.find(([a]) => a === targetToken) ?? negatives[0];
+      outLeg = formatLeg(primaryOut[0], primaryOut[1]);
+    }
+    if (positives.length) {
+      const primaryIn = positives.find(([a]) => a === targetToken) ?? positives[0];
+      inLeg = formatLeg(primaryIn[0], primaryIn[1]);
+    } else if (txValue === 0n && negatives.length && unwrappedNative > 0n) {
+      inLeg = formatLeg('native', unwrappedNative, true);
+    }
+    let walletTokenBalance = null;
+    let myTokenBalance = null;
+    if (targetToken && targetMeta) {
+      const [wBal, mBal] = await Promise.all([
+        actor ? this.readUint(pool, targetToken, 'balanceOf', [actor]).catch(() => null) : Promise.resolve(null),
+        this.address ? this.readUint(pool, targetToken, 'balanceOf', [this.address]).catch(() => null) : Promise.resolve(null)
+      ]);
+      if (wBal != null) walletTokenBalance = formatUnitsExact(wBal, targetMeta.decimals);
+      if (mBal != null) myTokenBalance = formatUnitsExact(mBal, targetMeta.decimals);
+    }
+    return {
+      chainId,
+      txHash: txHash.toLowerCase(),
+      wallet: actor,
+      target,
+      selector,
+      token: targetToken,
+      tokenSymbol: targetMeta?.symbol ?? '',
+      tokenName: targetMeta?.name ?? '',
+      outLeg,
+      inLeg,
+      walletTokenBalance,
+      myTokenBalance
+    };
   }
   async portfolio({ chainId, discoverHoldings=false, credentialsFile, proxy } = {}) {
     if (!this.signer || !this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');

@@ -86,7 +86,52 @@ public enum TradeChain: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hyperevm: return "https://hyperevmscan.io/tx/"
         case .solana: return "https://solscan.io/tx/"
         case .robinhood: return "https://robinhoodchain.blockscout.com/tx/"
-        case .arc, .elysium, .avalanche, .zero, .custom: return ""
+        case .avalanche: return "https://snowscan.xyz/tx/"
+        case .arc, .elysium, .zero, .custom: return ""
+        }
+    }
+
+    public var explorerAddressPrefix: String {
+        switch self {
+        case .bsc: return "https://bscscan.com/address/"
+        case .base: return "https://basescan.org/address/"
+        case .ethereum: return "https://etherscan.io/address/"
+        case .arbitrum: return "https://arbiscan.io/address/"
+        case .xlayer: return "https://www.oklink.com/xlayer/address/"
+        case .hyperevm: return "https://hyperevmscan.io/address/"
+        case .solana: return "https://solscan.io/account/"
+        case .robinhood: return "https://robinhoodchain.blockscout.com/address/"
+        case .avalanche: return "https://snowscan.xyz/address/"
+        case .arc, .elysium, .zero, .custom: return ""
+        }
+    }
+
+    public var explorerTokenPrefix: String {
+        switch self {
+        case .bsc: return "https://bscscan.com/token/"
+        case .base: return "https://basescan.org/token/"
+        case .ethereum: return "https://etherscan.io/token/"
+        case .arbitrum: return "https://arbiscan.io/token/"
+        case .xlayer: return "https://www.oklink.com/xlayer/token/"
+        case .hyperevm: return "https://hyperevmscan.io/token/"
+        case .solana: return "https://solscan.io/token/"
+        case .robinhood: return "https://robinhoodchain.blockscout.com/token/"
+        case .avalanche: return "https://snowscan.xyz/token/"
+        case .arc, .elysium, .zero, .custom: return ""
+        }
+    }
+
+    public var dexScreenerSlug: String? {
+        switch self {
+        case .bsc: return "bsc"
+        case .base: return "base"
+        case .ethereum: return "ethereum"
+        case .arbitrum: return "arbitrum"
+        case .avalanche: return "avalanche"
+        case .solana: return "solana"
+        case .xlayer: return "xlayer"
+        case .hyperevm: return "hyperevm"
+        default: return nil
         }
     }
 

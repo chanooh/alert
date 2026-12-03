@@ -377,11 +377,28 @@ private struct AlertRowCard: View {
         AlertTextParser.extractEntities(from: item.message)
     }
 
+    private var digest: AlertSummaryDigest {
+        AlertSummaryDigest.parse(item)
+    }
+
+    private var actionBadgeColor: Color {
+        switch digest.actionKind {
+        case .outerBuy: return Color(red: 0.14, green: 0.72, blue: 0.40)
+        case .outerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
+        case .outerSwap: return Color(red: 0.22, green: 0.58, blue: 0.96)
+        case .launchBuy, .innerBuy, .curveCandidate: return .orange
+        case .bridge: return .purple
+        case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
+        case .paidCluster: return .red
+        default: return .secondary
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 0) {
                 Rectangle()
-                    .fill(item.level.style.accent)
+                    .fill(digest.isWalletMonitorAlert ? actionBadgeColor : item.level.style.accent)
                     .frame(width: 4)
 
                 if selectionMode {
@@ -392,8 +409,25 @@ private struct AlertRowCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        LevelBadgeView(level: item.level, compact: true)
+                    HStack(spacing: 5) {
+                        if digest.isWalletMonitorAlert && digest.actionKind != .generic {
+                            Text(digest.actionKind.label)
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(actionBadgeColor, in: Capsule())
+                            if !digest.chainDisplayName.isEmpty {
+                                Text(digest.chainDisplayName)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            }
+                        } else {
+                            LevelBadgeView(level: item.level, compact: true)
+                        }
                         if !item.read {
                             Circle()
                                 .fill(item.level.style.accent)
@@ -405,41 +439,86 @@ private struct AlertRowCard: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Text(item.title)
-                        .font(.system(size: 13.5, weight: item.read ? .medium : .bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    Text(item.message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    if !entities.isEmpty {
-                        HStack(spacing: 5) {
-                            ForEach(entities.prefix(2)) { ent in
-                                HStack(spacing: 3) {
-                                    Image(systemName: ent.kind == .url ? "link" : "number")
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(Color.accentColor)
-                                    Text(ent.displayLabel)
-                                        .font(ent.kind.isMonospace ? .system(size: 10.5, design: .monospaced) : .system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                    if digest.isWalletMonitorAlert {
+                        if !digest.groups.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(actionBadgeColor)
+                                Text(digest.groups.joined(separator: " · "))
+                                    .font(.system(size: 13, weight: item.read ? .semibold : .bold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
                             }
-                            if entities.count > 2 {
-                                Text("+\(entities.count - 2)")
-                                    .font(.system(size: 10.5))
+                        } else {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: item.read ? .medium : .bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+
+                        HStack(spacing: 6) {
+                            if let outLeg = digest.outLeg, let inLeg = digest.inLeg {
+                                Text("\(outLeg.displayText) → \(inLeg.displayText)")
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if !digest.tokenAddress.isEmpty {
+                                Text("CA \(AlertTextParser.abbreviate(digest.tokenAddress, head: 6, tail: 4))")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text(item.message)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if !digest.protocolLabel.isEmpty {
+                                Spacer(minLength: 4)
+                                Text(digest.protocolLabel)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        .padding(.top, 1)
+                    } else {
+                        Text(item.title)
+                            .font(.system(size: 13.5, weight: item.read ? .medium : .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Text(item.message)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        if !entities.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(entities.prefix(2)) { ent in
+                                    HStack(spacing: 3) {
+                                        Image(systemName: ent.kind == .url ? "link" : "number")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(Color.accentColor)
+                                        Text(ent.displayLabel)
+                                            .font(ent.kind.isMonospace ? .system(size: 10.5, design: .monospaced) : .system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                                }
+                                if entities.count > 2 {
+                                    Text("+\(entities.count - 2)")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.top, 1)
+                        }
                     }
                 }
                 .padding(.horizontal, 11)

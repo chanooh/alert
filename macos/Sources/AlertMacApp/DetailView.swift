@@ -6,6 +6,19 @@ struct DetailView: View {
     let item: AlertHistoryItem
 
     @State private var showDeleteConfirm = false
+    @State private var showRawDetails = false
+    @State private var isEnriching = false
+
+    private var baseDigest: AlertSummaryDigest {
+        AlertSummaryDigest.parse(item, customChains: appState.config.trade.customChains)
+    }
+
+    private var digest: AlertSummaryDigest {
+        if let enrichment = appState.enrichment(for: baseDigest) {
+            return baseDigest.merged(with: enrichment)
+        }
+        return baseDigest
+    }
 
     private var entities: [ExtractedEntity] {
         AlertTextParser.extractEntities(from: item.message)
@@ -17,118 +30,97 @@ struct DetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 10) {
-                    LevelBadgeView(level: item.level)
-                    Text("\(AlertTextParser.formatFullTime(item.createdAt))  ·  \(AlertTextParser.formatRelativeTime(item.createdAt, nowMillis: appState.nowMillis))")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if item.localTest {
-                        Text("本地测试")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-                    }
+            VStack(alignment: .leading, spacing: 14) {
+                if digest.isWalletMonitorAlert || digest.actionKind != .generic {
+                    AlertHeroSummaryCard(
+                        item: item,
+                        digest: digest,
+                        nowMillis: appState.nowMillis,
+                        isEnriching: isEnriching,
+                        onRefreshDigest: {
+                            Task {
+                                isEnriching = true
+                                await appState.loadTxEnrichmentIfNeeded(for: baseDigest, force: true)
+                                isEnriching = false
+                            }
+                        },
+                        onOpenTradeDeskWithToken: {
+                            guard let cid = digest.chainId, !digest.tokenAddress.isEmpty else { return }
+                            let side: TradeSide = digest.actionKind == .outerSell ? .sell : .buy
+                            appState.openTradeDesk(chainId: cid, route: .outerDex, side: side, token: digest.tokenAddress, txHash: digest.txHash)
+                        },
+                        onCopyText: { value, label in
+                            MacSystemActions.copyToPasteboard(value)
+                            appState.showToast("已复制\(label)")
+                        },
+                        onOpenUrl: { raw in
+                            if !MacSystemActions.openUrl(raw) {
+                                appState.showToast("无法打开链接")
+                            }
+                        },
+                        onDelete: {
+                            showDeleteConfirm = true
+                        }
+                    )
+                } else {
+                    plainAlertHeaderCard
                 }
-
-                Text(item.title)
-                    .font(.system(size: 22, weight: .bold))
-                    .textSelection(.enabled)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(MacSystemActions.linkifiedAttributedString(item.message))
-                        .font(.system(size: 14))
-                        .lineSpacing(5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                )
 
                 if appState.config.trade.enabled {
                     QuickTradeCardView(appState: appState, item: item)
                 }
 
-                if !entities.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("识别到的链接与链上地址")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                if digest.isWalletMonitorAlert || digest.actionKind != .generic {
+                    DisclosureGroup(isExpanded: $showRawDetails) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(MacSystemActions.linkifiedAttributedString(item.message))
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .lineSpacing(4)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
 
-                        ForEach(entities) { entity in
-                            EntityRowView(
-                                entity: entity,
-                                onOpenTradeDesk: entity.kind != .url ? {
-                                    let intent = TradeNoticeIntent.resolve(item)
-                                    let isSolana = entity.kind == .solanaAddress || entity.kind == .solanaTx
-                                    let inferredId = isSolana ? TradeChain.solanaTradeId : (intent?.chainId ?? item.trade?.chainId)
-                                        ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
-                                        ?? 56
-                                    if entity.kind == .evmTx || entity.kind == .solanaTx {
-                                        let reference = intent?.sourceHash(in: item)
-                                        let matches = intent?.chainId == inferredId && reference.map {
-                                            TradeChain.normalizedIdentifier($0, chainId: inferredId)
-                                        } == TradeChain.normalizedIdentifier(entity.value, chainId: inferredId)
-                                        appState.openTradeDesk(chainId: inferredId, route: matches ? (intent?.route ?? .innerCurve) : .innerCurve,
-                                            side: matches ? (intent?.side ?? .buy) : .buy,
-                                            token: matches ? (intent?.token(in: item) ?? "") : "", txHash: entity.value)
-                                    } else {
-                                        appState.openTradeDesk(chainId: inferredId, route: .outerDex, side: .buy, token: entity.value)
-                                    }
-                                } : nil
-                            ) { message in
-                                appState.showToast(message)
+                            if !entities.isEmpty {
+                                compactEntitiesStrip
                             }
                         }
-                    }
-                }
-
-                Divider()
-
-                HStack(spacing: 10) {
-                    Button {
-                        MacSystemActions.copyToPasteboard("\(item.title)\n\n\(item.message)")
-                        appState.showToast("已复制完整内容")
+                        .padding(.top, 8)
                     } label: {
-                        Label("复制全文", systemImage: "doc.on.doc")
-                    }
-                    .buttonStyle(.bordered)
-
-                    if let urlEntity = firstUrl {
-                        Button {
-                            if !MacSystemActions.openUrl(urlEntity.value) {
-                                appState.showToast("无法打开链接")
-                            }
-                        } label: {
-                            Label("打开首个链接", systemImage: "arrow.up.right.square")
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.plaintext")
+                                .font(.system(size: 11))
+                            Text("原始通知正文与全部提取地址 (\(entities.count))")
+                                .font(.system(size: 12, weight: .medium))
                         }
-                        .buttonStyle(.borderedProminent)
+                        .foregroundStyle(.secondary)
                     }
-
-                    Spacer()
-
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label("删除此条", systemImage: "trash")
-                    }
-                    .buttonStyle(.bordered)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.7))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                } else if !entities.isEmpty {
+                    compactEntitiesStrip
                 }
             }
-            .padding(24)
-            .frame(maxWidth: 820, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: 880, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: item.id) {
+            showRawDetails = false
+            let d = baseDigest
+            guard d.canEnrichOnChain, appState.enrichment(for: d) == nil else { return }
+            isEnriching = true
+            await appState.loadTxEnrichmentIfNeeded(for: d)
+            isEnriching = false
+        }
         .alert("删除这条通知？", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("确认删除", role: .destructive) {
@@ -138,64 +130,552 @@ struct DetailView: View {
             Text("将从 Mac 本地历史中移除「\(item.title.prefix(48))」。删除后可在底部提示栏立即撤销。")
         }
     }
+
+    private var plainAlertHeaderCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                LevelBadgeView(level: item.level)
+                Text("\(AlertTextParser.formatFullTime(item.createdAt)) · \(AlertTextParser.formatRelativeTime(item.createdAt, nowMillis: appState.nowMillis))")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                if item.localTest {
+                    Text("本地测试")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                }
+                Spacer()
+                IconActionButton(systemImage: "doc.on.doc", help: "复制全文") {
+                    MacSystemActions.copyToPasteboard("\(item.title)\n\n\(item.message)")
+                    appState.showToast("已复制完整内容")
+                }
+                if let urlEntity = firstUrl {
+                    IconActionButton(systemImage: "safari", help: "打开首个链接") {
+                        if !MacSystemActions.openUrl(urlEntity.value) {
+                            appState.showToast("无法打开链接")
+                        }
+                    }
+                }
+                IconActionButton(systemImage: "trash", help: "删除此条", tint: .red) {
+                    showDeleteConfirm = true
+                }
+            }
+
+            Text(item.title)
+                .font(.system(size: 19, weight: .bold))
+                .textSelection(.enabled)
+
+            Text(MacSystemActions.linkifiedAttributedString(item.message))
+                .font(.system(size: 13.5))
+                .lineSpacing(5)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private var compactEntitiesStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(entities) { entity in
+                CompactEntityRow(
+                    entity: entity,
+                    onOpenTradeDesk: entity.kind != .url ? {
+                        let intent = TradeNoticeIntent.resolve(item)
+                        let isSolana = entity.kind == .solanaAddress || entity.kind == .solanaTx
+                        let inferredId = isSolana ? TradeChain.solanaTradeId : (intent?.chainId ?? item.trade?.chainId)
+                            ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
+                            ?? 56
+                        if entity.kind == .evmTx || entity.kind == .solanaTx {
+                            let reference = intent?.sourceHash(in: item)
+                            let matches = intent?.chainId == inferredId && reference.map {
+                                TradeChain.normalizedIdentifier($0, chainId: inferredId)
+                            } == TradeChain.normalizedIdentifier(entity.value, chainId: inferredId)
+                            appState.openTradeDesk(
+                                chainId: inferredId,
+                                route: matches ? (intent?.route ?? .innerCurve) : .innerCurve,
+                                side: matches ? (intent?.side ?? .buy) : .buy,
+                                token: matches ? (intent?.token(in: item) ?? "") : "",
+                                txHash: entity.value
+                            )
+                        } else {
+                            appState.openTradeDesk(chainId: inferredId, route: .outerDex, side: .buy, token: entity.value)
+                        }
+                    } : nil
+                ) { message in
+                    appState.showToast(message)
+                }
+            }
+        }
+    }
 }
 
-private struct EntityRowView: View {
+// MARK: - High-Signal Trading Hero Summary Card
+
+private struct AlertHeroSummaryCard: View {
+    let item: AlertHistoryItem
+    let digest: AlertSummaryDigest
+    let nowMillis: Int64
+    let isEnriching: Bool
+    let onRefreshDigest: () -> Void
+    let onOpenTradeDeskWithToken: () -> Void
+    let onCopyText: (String, String) -> Void
+    let onOpenUrl: (String) -> Void
+    let onDelete: () -> Void
+
+    private var actionTint: Color {
+        switch digest.actionKind {
+        case .outerBuy: return Color(red: 0.14, green: 0.72, blue: 0.40)
+        case .outerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
+        case .outerSwap: return Color(red: 0.22, green: 0.58, blue: 0.96)
+        case .launchBuy, .innerBuy: return Color(red: 0.96, green: 0.56, blue: 0.14)
+        case .curveCandidate: return .orange
+        case .bridge: return .purple
+        case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
+        case .paidCluster: return .red
+        case .paidContract: return .secondary
+        case .mint: return .teal
+        case .generic: return .accentColor
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Row 1: Action Badge + Chain + Protocol + Time + Compact Icon Bar
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: digest.actionKind.systemImage)
+                        .font(.system(size: 12.5, weight: .bold))
+                    Text(digest.actionKind.label)
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(actionTint, in: Capsule())
+
+                if !digest.chainDisplayName.isEmpty {
+                    Text(digest.chainDisplayName)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
+
+                if !digest.protocolLabel.isEmpty {
+                    Text(digest.protocolLabel)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+
+                Text(AlertTextParser.formatRelativeTime(item.createdAt, nowMillis: nowMillis))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .help(AlertTextParser.formatFullTime(item.createdAt))
+
+                Spacer(minLength: 4)
+
+                // Pure icon action group
+                HStack(spacing: 4) {
+                    if digest.canEnrichOnChain {
+                        IconActionButton(
+                            systemImage: "arrow.clockwise",
+                            help: "刷新链上代币名、流向与余额",
+                            spinning: isEnriching,
+                            action: onRefreshDigest
+                        )
+                    }
+                    if !digest.txExplorerUrl.isEmpty {
+                        IconActionButton(systemImage: "safari", help: "在区块浏览器中查看交易") {
+                            onOpenUrl(digest.txExplorerUrl)
+                        }
+                    }
+                    if !digest.txHash.isEmpty {
+                        IconActionButton(systemImage: "number", help: "复制 TxHash：\(digest.txHash)") {
+                            onCopyText(digest.txHash, "TxHash")
+                        }
+                    }
+                    IconActionButton(systemImage: "doc.on.doc", help: "复制通知原文") {
+                        onCopyText("\(item.title)\n\n\(item.message)", "通知原文")
+                    }
+                    IconActionButton(systemImage: "trash", help: "删除此条通知", tint: .red.opacity(0.85), action: onDelete)
+                }
+            }
+
+            // Row 2: Who & Which Group (Prominent)
+            if !digest.groups.isEmpty || !digest.payerWallet.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(actionTint)
+
+                    if !digest.groups.isEmpty {
+                        HStack(spacing: 5) {
+                            ForEach(digest.groups, id: \.self) { group in
+                                Text(group)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(actionTint)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(actionTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                        }
+                    } else {
+                        Text("监控钱包")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !digest.payerWallet.isEmpty {
+                        HStack(spacing: 4) {
+                            Text(AlertTextParser.abbreviate(digest.payerWallet, head: 6, tail: 4))
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .help(digest.payerWallet)
+                            MiniIconButton(systemImage: "doc.on.doc", help: "复制付款钱包") {
+                                onCopyText(digest.payerWallet, "付款钱包")
+                            }
+                            if !digest.walletExplorerUrl.isEmpty {
+                                MiniIconButton(systemImage: "arrow.up.right.square", help: "浏览器查看钱包") {
+                                    onOpenUrl(digest.walletExplorerUrl)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+
+                    Spacer()
+                }
+            }
+
+            // Row 3: Prominent Asset Flow Hero Banner (e.g. 0.5 BNB → 12.83M GUGUGAGA + Balances)
+            if digest.outLeg != nil || digest.inLeg != nil || isEnriching {
+                HStack(alignment: .center, spacing: 12) {
+                    HStack(spacing: 10) {
+                        flowPill(
+                            leg: digest.outLeg,
+                            fallback: "流出",
+                            accent: digest.actionKind == .outerSell ? Color(red: 0.92, green: 0.36, blue: 0.24) : .primary
+                        )
+
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(actionTint)
+
+                        flowPill(
+                            leg: digest.inLeg,
+                            fallback: digest.destinationChain.isEmpty ? "目标资产" : "跨链 → \(digest.destinationChain)",
+                            accent: digest.actionKind == .outerBuy || digest.actionKind == .innerBuy || digest.actionKind == .launchBuy
+                                ? Color(red: 0.14, green: 0.72, blue: 0.40)
+                                : actionTint
+                        )
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if isEnriching {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("解析币名与余额…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if digest.walletTokenBalance != nil || digest.myTokenBalance != nil {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            if let wBal = digest.walletTokenBalance {
+                                HStack(spacing: 4) {
+                                    Text("该钱包余额")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Text("\(wBal) \(digest.tokenSymbol)")
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                            if let mBal = digest.myTokenBalance {
+                                let positive = mBal != "0"
+                                HStack(spacing: 4) {
+                                    Text("我的持仓")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Text("\(mBal) \(digest.tokenSymbol)")
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(positive ? Color(red: 0.14, green: 0.72, blue: 0.40) : .secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(actionTint.opacity(0.085), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(actionTint.opacity(0.28), lineWidth: 1)
+                )
+            }
+
+            // Row 4: Three Critical Identities (Token CA | Payer Wallet | Interacted Contract) — Pure Icon Actions
+            HStack(spacing: 8) {
+                IdentityChipCard(
+                    title: digest.tokenSymbol.isEmpty ? "代币 CA" : "代币 CA · \(digest.tokenSymbol)",
+                    subtitle: digest.tokenName.isEmpty || digest.tokenName.lowercased() == digest.tokenSymbol.lowercased() ? nil : digest.tokenName,
+                    address: digest.tokenAddress,
+                    highlighted: !digest.tokenAddress.isEmpty,
+                    accent: actionTint,
+                    copyHelp: "复制代币 CA",
+                    explorerUrl: digest.tokenExplorerUrl,
+                    dexScreenerUrl: digest.dexScreenerUrl,
+                    onCopy: { onCopyText(digest.tokenAddress, "代币 CA") },
+                    onOpenUrl: onOpenUrl,
+                    onOpenTradeDesk: digest.tokenAddress.isEmpty ? nil : onOpenTradeDeskWithToken
+                )
+
+                IdentityChipCard(
+                    title: "付款钱包",
+                    subtitle: nil,
+                    address: digest.payerWallet,
+                    highlighted: false,
+                    accent: .accentColor,
+                    copyHelp: "复制付款钱包",
+                    explorerUrl: digest.walletExplorerUrl,
+                    dexScreenerUrl: "",
+                    onCopy: { onCopyText(digest.payerWallet, "付款钱包") },
+                    onOpenUrl: onOpenUrl,
+                    onOpenTradeDesk: nil
+                )
+
+                IdentityChipCard(
+                    title: digest.methodSelector.isEmpty ? "交互合约" : "交互合约 · \(digest.methodSelector)",
+                    subtitle: nil,
+                    address: digest.targetContract,
+                    highlighted: false,
+                    accent: .secondary,
+                    copyHelp: "复制交互合约",
+                    explorerUrl: digest.targetExplorerUrl,
+                    dexScreenerUrl: "",
+                    onCopy: { onCopyText(digest.targetContract, "交互合约") },
+                    onOpenUrl: onOpenUrl,
+                    onOpenTradeDesk: nil
+                )
+            }
+
+            if !digest.reasonNote.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(digest.reasonNote)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(actionTint.opacity(0.32), lineWidth: 1.2)
+        )
+    }
+
+    @ViewBuilder
+    private func flowPill(leg: AlertFlowLeg?, fallback: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let leg {
+                HStack(spacing: 4) {
+                    if !leg.amountText.isEmpty {
+                        Text(leg.isEstimated ? "~\(leg.amountText)" : leg.amountText)
+                            .font(.system(size: 18, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(accent)
+                    }
+                    Text(leg.symbol.isEmpty ? fallback : leg.symbol)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(leg.amountText.isEmpty ? accent : .primary)
+                        .lineLimit(1)
+                }
+            } else {
+                Text(fallback)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct IdentityChipCard: View {
+    let title: String
+    let subtitle: String?
+    let address: String
+    let highlighted: Bool
+    let accent: Color
+    let copyHelp: String
+    let explorerUrl: String
+    let dexScreenerUrl: String
+    let onCopy: () -> Void
+    let onOpenUrl: (String) -> Void
+    let onOpenTradeDesk: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: highlighted ? .bold : .medium))
+                    .foregroundStyle(highlighted ? accent : .secondary)
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 5) {
+                if address.isEmpty {
+                    Text("—")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(AlertTextParser.abbreviate(address, head: 6, tail: 4))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .help(address)
+
+                    Spacer(minLength: 2)
+
+                    MiniIconButton(systemImage: "doc.on.doc", help: "\(copyHelp)：\(address)", action: onCopy)
+
+                    if !explorerUrl.isEmpty {
+                        MiniIconButton(systemImage: "arrow.up.right.square", help: "在区块浏览器查看") {
+                            onOpenUrl(explorerUrl)
+                        }
+                    }
+                    if !dexScreenerUrl.isEmpty {
+                        MiniIconButton(systemImage: "chart.xyaxis.line", help: "在 DexScreener 查看行情") {
+                            onOpenUrl(dexScreenerUrl)
+                        }
+                    }
+                    if let onOpenTradeDesk {
+                        MiniIconButton(systemImage: "bolt.fill", help: "发送到独立交易台", tint: .orange, action: onOpenTradeDesk)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            highlighted ? accent.opacity(0.08) : Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(highlighted ? accent.opacity(0.32) : Color.primary.opacity(0.06), lineWidth: 1)
+        )
+    }
+}
+
+private struct IconActionButton: View {
+    let systemImage: String
+    let help: String
+    var tint: Color = .secondary
+    var spinning: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if spinning {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(width: 26, height: 26)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+private struct MiniIconButton: View {
+    let systemImage: String
+    let help: String
+    var tint: Color = .secondary
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 20, height: 20)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+private struct CompactEntityRow: View {
     let entity: ExtractedEntity
     var onOpenTradeDesk: (() -> Void)? = nil
     let onFeedback: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entity.kind.label)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text(entity.value)
-                    .font(entity.kind.isMonospace ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-            }
-            Spacer(minLength: 8)
+        HStack(spacing: 8) {
+            Text(entity.kind.label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 58, alignment: .leading)
+            Text(entity.value)
+                .font(entity.kind.isMonospace ? .system(size: 11.5, design: .monospaced) : .system(size: 11.5))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
             if let onOpenTradeDesk {
-                Button {
-                    onOpenTradeDesk()
-                } label: {
-                    Label("去交易台", systemImage: "bolt")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                MiniIconButton(systemImage: "bolt.fill", help: "去交易台", tint: .orange, action: onOpenTradeDesk)
             }
             if entity.kind == .url {
-                Button {
+                MiniIconButton(systemImage: "safari", help: "打开链接", tint: .accentColor) {
                     if !MacSystemActions.openUrl(entity.value) {
                         onFeedback("无法打开链接")
                     }
-                } label: {
-                    Label("打开", systemImage: "safari")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
-            Button {
+            MiniIconButton(systemImage: "doc.on.doc", help: "复制\(entity.kind.label)") {
                 MacSystemActions.copyToPasteboard(entity.value)
                 onFeedback("已复制\(entity.kind.label)")
-            } label: {
-                Label("复制", systemImage: "doc.on.doc")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
     }
 }

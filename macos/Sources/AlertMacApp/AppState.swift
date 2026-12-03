@@ -74,6 +74,8 @@ final class AppState: ObservableObject {
     @Published var portfolio: TradePortfolioSnapshot = TradePortfolioSnapshot()
     @Published var isLoadingPortfolio: Bool = false
     @Published private(set) var walletRefreshDate: Date?
+    @Published private(set) var txEnrichments: [String: AlertTxEnrichment] = [:]
+    private var txEnrichmentInFlight: Set<String> = []
     private var walletRefreshAttempt: Date?
     private var queuedPortfolioSync = false
     @Published var selectedFilter: InboxFilter = .all
@@ -371,6 +373,30 @@ final class AppState: ObservableObject {
 
     func tradeHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] {
         await tradeEngine.transactionHistory(chainId: chainId, token: token, settings: settings)
+    }
+
+    func enrichment(for digest: AlertSummaryDigest) -> AlertTxEnrichment? {
+        guard let chainId = digest.chainId, !digest.txHash.isEmpty else { return nil }
+        return txEnrichments["\(chainId):\(digest.txHash.lowercased())"]
+    }
+
+    func loadTxEnrichmentIfNeeded(for digest: AlertSummaryDigest, force: Bool = false) async {
+        guard digest.canEnrichOnChain, let chainId = digest.chainId else { return }
+        let key = "\(chainId):\(digest.txHash.lowercased())"
+        if !force, txEnrichments[key] != nil { return }
+        guard !txEnrichmentInFlight.contains(key) else { return }
+        txEnrichmentInFlight.insert(key)
+        defer { txEnrichmentInFlight.remove(key) }
+        let settings = config.trade
+        if let result = await tradeEngine.txDigest(
+            chainId: chainId,
+            txHash: digest.txHash,
+            wallet: digest.payerWallet,
+            token: digest.tokenAddress,
+            settings: settings
+        ) {
+            txEnrichments[key] = result
+        }
     }
 
     func refreshWalletPortfolioIfNeeded() async {

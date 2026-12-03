@@ -462,6 +462,46 @@ public actor LiveTradeEngine: TradeEngine {
         await replaceTransaction(method: "speedUp", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "加速", settings: settings)
     }
 
+    public func txDigest(chainId: Int, txHash: String, wallet: String, token: String, settings: TradeSettings) async -> AlertTxEnrichment? {
+        guard chainId != TradeChain.solanaTradeId else { return nil }
+        do {
+            try await ensureInitialized(settings)
+            var params: [String: Any] = ["chainId": chainId, "txHash": txHash]
+            if !wallet.isEmpty { params["wallet"] = wallet }
+            if !token.isEmpty { params["token"] = token }
+            let data = try await worker.call(method: "txDigest", params: params, timeout: .seconds(12))
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            func parseLeg(_ obj: Any?) -> AlertFlowLeg? {
+                guard let dict = obj as? [String: Any],
+                      let rawAmount = dict["amount"] as? String else { return nil }
+                return AlertFlowLeg(
+                    amountText: AlertAmountFormatter.compactDecimal(rawAmount),
+                    symbol: dict["symbol"] as? String ?? "",
+                    assetAddress: dict["asset"] as? String ?? "",
+                    isEstimated: dict["estimated"] as? Bool == true
+                )
+            }
+            let wBal = (row["walletTokenBalance"] as? String).map { AlertAmountFormatter.compactDecimal($0) }
+            let mBal = (row["myTokenBalance"] as? String).map { AlertAmountFormatter.compactDecimal($0) }
+            return AlertTxEnrichment(
+                chainId: chainId,
+                txHash: row["txHash"] as? String ?? txHash,
+                tokenAddress: row["token"] as? String ?? token,
+                tokenSymbol: row["tokenSymbol"] as? String ?? "",
+                tokenName: row["tokenName"] as? String ?? "",
+                walletAddress: row["wallet"] as? String ?? wallet,
+                targetContract: row["target"] as? String ?? "",
+                methodSelector: row["selector"] as? String ?? "",
+                outLeg: parseLeg(row["outLeg"]),
+                inLeg: parseLeg(row["inLeg"]),
+                walletTokenBalance: wBal,
+                myTokenBalance: mBal
+            )
+        } catch {
+            return nil
+        }
+    }
+
     public func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult {
         await replaceTransaction(method: "cancelTx", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "取消", settings: settings)
     }

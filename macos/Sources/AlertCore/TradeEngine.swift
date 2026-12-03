@@ -29,6 +29,7 @@ public protocol TradeEngine: Sendable {
 
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus?
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord]
+    func txDigest(chainId: Int, txHash: String, wallet: String, token: String, settings: TradeSettings) async -> AlertTxEnrichment?
     func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool) async -> TradePortfolioSnapshot
     func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
     func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
@@ -43,6 +44,7 @@ public extension TradeEngine {
     func holdingQuote(chainId: Int, token: String, settings: TradeSettings) async -> String { "估值不可用" }
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
+    func txDigest(chainId: Int, txHash: String, wallet: String, token: String, settings: TradeSettings) async -> AlertTxEnrichment? { nil }
     func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
         await portfolio(chainId: chainId, settings: settings, discoverHoldings: false)
     }

@@ -345,4 +345,59 @@ final class LiveTradeEngineTests: XCTestCase {
         decoded.removeWatchedHolding(chainId: 56, token: token)
         XCTAssertNil(decoded.watchedHoldings)
     }
+
+    func testAlertSummaryDigestAndAmountFormatter() {
+        XCTAssertEqual(AlertAmountFormatter.compactDecimal("0.500000000000000000"), "0.5")
+        XCTAssertEqual(AlertAmountFormatter.compactDecimal("12829500.123"), "12.83M")
+        XCTAssertEqual(AlertAmountFormatter.compactDecimal("162.51000"), "162.51")
+        XCTAssertEqual(AlertAmountFormatter.compactDecimal("0.00349829"), "0.0035")
+
+        let token = "0x2142162f97af0800521478722c650450d7507777"
+        let wallet = "0x1111111111111111111111111111111111111111"
+        let router = "0x5994814f2c4040b863a0125a45de152a8c2a4dec"
+        let hash = "0x" + String(repeating: "e", count: 64)
+        let trade = AlertTradeContext(chainId: 56, txHash: hash, wallet: wallet, token: token, target: router, kind: "swap-buy")
+        let item = AlertHistoryItem(
+            id: "wm-1",
+            level: .info,
+            title: "WalletMonitor · swap",
+            message: """
+            bsc · swap · tentative
+            方向 买入
+            资产 \(token)
+            smart-money-A / whale-1
+            OKX DEX
+            收到 12829500000000000000000000 原子单位
+            https://bscscan.com/tx/\(hash)
+            """,
+            createdAt: 1_700_000_000_000,
+            trade: trade
+        )
+        let base = AlertSummaryDigest.parse(item)
+        XCTAssertTrue(base.isWalletMonitorAlert)
+        XCTAssertEqual(base.actionKind, .outerBuy)
+        XCTAssertEqual(base.groups, ["smart-money-A", "whale-1"])
+        XCTAssertEqual(base.protocolLabel, "OKX DEX")
+        XCTAssertEqual(base.tokenAddress.lowercased(), token)
+        XCTAssertEqual(base.payerWallet.lowercased(), wallet)
+        XCTAssertEqual(base.targetContract.lowercased(), router)
+        XCTAssertTrue(base.hasRawAtomicUnits)
+
+        let merged = base.merged(with: AlertTxEnrichment(
+            chainId: 56,
+            txHash: hash,
+            tokenAddress: token,
+            tokenSymbol: "GUGU",
+            tokenName: "咕咕嘎嘎",
+            outLeg: AlertFlowLeg(amountText: "0.5", symbol: "BNB"),
+            inLeg: AlertFlowLeg(amountText: "12.83M", symbol: "GUGU", assetAddress: token),
+            walletTokenBalance: "12.83M",
+            myTokenBalance: "0"
+        ))
+        XCTAssertEqual(merged.tokenSymbol, "GUGU")
+        XCTAssertEqual(merged.outLeg?.displayText, "0.5 BNB")
+        XCTAssertEqual(merged.inLeg?.displayText, "12.83M GUGU")
+        XCTAssertEqual(merged.walletTokenBalance, "12.83M")
+        XCTAssertFalse(merged.hasRawAtomicUnits)
+    }
 }
