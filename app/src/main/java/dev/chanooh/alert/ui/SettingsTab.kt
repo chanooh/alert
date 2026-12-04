@@ -215,6 +215,10 @@ fun SettingsTab(
             }
         )
 
+        SectionCard(title = "交易钱包") {
+            WalletVaultImportSection(onFeedback = onFeedback)
+        }
+
         SectionCard(title = "连接与传输配置") {
             Text(
                 text = "密钥由 Android Keystore 加密保存；KernelSU 模式下仅同步 Broker 参数，HMAC 与 API Token 不离开 App。",
