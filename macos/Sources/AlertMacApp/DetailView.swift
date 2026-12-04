@@ -7,7 +7,12 @@ struct DetailView: View {
 
     @State private var showDeleteConfirm = false
     @State private var showRawDetails = false
+    @State private var showFoldedMints = false
     @State private var isEnriching = false
+
+    private var foldedMints: [AlertHistoryItem] {
+        appState.foldedSiblings(for: item)
+    }
 
     private var baseDigest: AlertSummaryDigest {
         AlertSummaryDigest.parse(item, customChains: appState.config.trade.customChains)
@@ -66,6 +71,10 @@ struct DetailView: View {
                     plainAlertHeaderCard
                 }
 
+                if foldedMints.count > 1 {
+                    foldedMintsCard
+                }
+
                 if appState.config.trade.enabled {
                     QuickTradeCardView(appState: appState, item: item)
                 }
@@ -115,6 +124,7 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: item.id) {
             showRawDetails = false
+            showFoldedMints = false
             let d = baseDigest
             guard d.canEnrichOnChain, appState.enrichment(for: d) == nil else { return }
             isEnriching = true
@@ -129,6 +139,69 @@ struct DetailView: View {
         } message: {
             Text("将从 Mac 本地历史中移除「\(item.title.prefix(48))」。删除后可在底部提示栏立即撤销。")
         }
+    }
+
+    private var foldedMintsCard: some View {
+        DisclosureGroup(isExpanded: $showFoldedMints) {
+            VStack(spacing: 6) {
+                ForEach(foldedMints) { mintItem in
+                    let sub = AlertSummaryDigest.parse(mintItem, customChains: appState.config.trade.customChains)
+                    HStack(spacing: 8) {
+                        Text(sub.nftTokenId.isEmpty ? "NFT Mint" : "NFT #\(sub.nftTokenId)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.teal)
+                        if !sub.txHash.isEmpty {
+                            Text(AlertTextParser.abbreviate(sub.txHash, head: 8, tail: 6))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(AlertTextParser.formatRelativeTime(mintItem.createdAt, nowMillis: appState.nowMillis))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if !sub.txHash.isEmpty {
+                            MiniIconButton(systemImage: "doc.on.doc", help: "复制 TxHash") {
+                                MacSystemActions.copyToPasteboard(sub.txHash)
+                                appState.showToast("已复制 TxHash")
+                            }
+                        }
+                        if !sub.txExplorerUrl.isEmpty {
+                            MiniIconButton(systemImage: "arrow.up.right.square", help: "浏览器查看") {
+                                _ = MacSystemActions.openUrl(sub.txExplorerUrl)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.teal)
+                Text("同钱包同合约已折叠 \(foldedMints.count) 次 Mint（后续静默入库，不重复弹系统通知）")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button(role: .destructive) {
+                    appState.deleteFoldedGroup(foldedMints)
+                } label: {
+                    Text("删除整组")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.teal.opacity(0.24), lineWidth: 1)
+        )
     }
 
     private var plainAlertHeaderCard: some View {

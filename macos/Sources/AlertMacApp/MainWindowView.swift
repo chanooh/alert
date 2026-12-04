@@ -307,8 +307,8 @@ private struct InboxSidebarView: View {
 
             Divider()
 
-            let items = appState.filteredHistory
-            if items.isEmpty {
+            let entries = appState.foldedFilteredHistory
+            if entries.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: appState.history.isEmpty ? "bell.slash" : "magnifyingglass")
                         .font(.system(size: 28))
@@ -333,22 +333,25 @@ private struct InboxSidebarView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(items) { item in
+                        ForEach(entries) { entry in
+                            let groupIds = Set(entry.groupedItems.map(\.id))
+                            let selectedInGroup = appState.selectedAlertId.map { groupIds.contains($0) } ?? false
+                            let allChecked = !groupIds.isEmpty && groupIds.isSubset(of: appState.selectedIds)
                             AlertRowCard(
-                                item: item,
+                                entry: entry,
                                 nowMillis: appState.nowMillis,
-                                isSelected: appState.selectedAlertId == item.id,
+                                isSelected: selectedInGroup,
                                 selectionMode: appState.selectionMode,
-                                isChecked: appState.selectedIds.contains(item.id)
+                                isChecked: allChecked
                             ) {
                                 if appState.selectionMode {
-                                    if appState.selectedIds.contains(item.id) {
-                                        appState.selectedIds.remove(item.id)
+                                    if allChecked {
+                                        appState.selectedIds.subtract(groupIds)
                                     } else {
-                                        appState.selectedIds.insert(item.id)
+                                        appState.selectedIds.formUnion(groupIds)
                                     }
                                 } else {
-                                    appState.selectAlert(item.id)
+                                    appState.selectFoldedEntry(entry)
                                 }
                             }
                         }
@@ -366,12 +369,14 @@ private struct InboxSidebarView: View {
 }
 
 private struct AlertRowCard: View {
-    let item: AlertHistoryItem
+    let entry: InboxDisplayEntry
     let nowMillis: Int64
     let isSelected: Bool
     let selectionMode: Bool
     let isChecked: Bool
     let onTap: () -> Void
+
+    private var item: AlertHistoryItem { entry.primary }
 
     private var entities: [ExtractedEntity] {
         AlertTextParser.extractEntities(from: item.message)
@@ -390,54 +395,82 @@ private struct AlertRowCard: View {
         case .bridge: return .purple
         case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
         case .paidCluster: return .red
+        case .mint: return .teal
         default: return .secondary
         }
     }
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 0) {
-                Rectangle()
-                    .fill(digest.isWalletMonitorAlert ? actionBadgeColor : item.level.style.accent)
-                    .frame(width: 4)
-
-                if selectionMode {
-                    Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
-                        .font(.system(size: 16))
-                        .padding(.leading, 10)
+            ZStack(alignment: .bottom) {
+                if entry.isFolded {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+                        .padding(.horizontal, 8)
+                        .offset(y: 4)
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 5) {
-                        if digest.isWalletMonitorAlert && digest.actionKind != .generic {
-                            Text(digest.actionKind.label)
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
-                                .background(actionBadgeColor, in: Capsule())
-                            if !digest.chainDisplayName.isEmpty {
-                                Text(digest.chainDisplayName)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                            }
-                        } else {
-                            LevelBadgeView(level: item.level, compact: true)
-                        }
-                        if !item.read {
-                            Circle()
-                                .fill(item.level.style.accent)
-                                .frame(width: 7, height: 7)
-                        }
-                        Spacer()
-                        Text(AlertTextParser.formatRelativeTime(item.createdAt, nowMillis: nowMillis))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(digest.isWalletMonitorAlert ? actionBadgeColor : item.level.style.accent)
+                        .frame(width: 4)
+
+                    if selectionMode {
+                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
+                            .font(.system(size: 16))
+                            .padding(.leading, 10)
                     }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            if digest.isWalletMonitorAlert && digest.actionKind != .generic {
+                                Text(digest.actionKind.label)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(actionBadgeColor, in: Capsule())
+                                if !digest.chainDisplayName.isEmpty {
+                                    Text(digest.chainDisplayName)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                }
+                            } else {
+                                LevelBadgeView(level: item.level, compact: true)
+                            }
+                            if entry.isFolded {
+                                HStack(spacing: 3) {
+                                    if entry.hasUnread {
+                                        Circle()
+                                            .fill(Color.red)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                    Text("×\(entry.count)")
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                }
+                                .foregroundStyle(entry.hasUnread ? .red : .secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((entry.hasUnread ? Color.red : Color.primary).opacity(0.13), in: Capsule())
+                                .help("同钱包同合约已折叠 \(entry.count) 次 Mint" + (entry.unreadCount > 0 ? "（\(entry.unreadCount) 条未读）" : ""))
+                            } else if !item.read {
+                                Circle()
+                                    .fill(item.level.style.accent)
+                                    .frame(width: 7, height: 7)
+                            }
+                            Spacer()
+                            Text(AlertTextParser.formatRelativeTime(item.createdAt, nowMillis: nowMillis))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
 
                     if digest.isWalletMonitorAlert {
                         if !digest.groups.isEmpty {
@@ -521,19 +554,21 @@ private struct AlertRowCard: View {
                         }
                     }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 10)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 10)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(borderColor, lineWidth: isSelected ? 1.5 : 1)
+                )
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(backgroundColor)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(borderColor, lineWidth: isSelected ? 1.5 : 1)
-            )
+            .padding(.bottom, entry.isFolded ? 4 : 0)
         }
         .buttonStyle(.plain)
     }
@@ -542,7 +577,7 @@ private struct AlertRowCard: View {
         if isSelected {
             return Color.accentColor.opacity(0.12)
         }
-        if !item.read {
+        if entry.hasUnread {
             return Color(nsColor: .controlBackgroundColor)
         }
         return Color(nsColor: .controlBackgroundColor).opacity(0.55)

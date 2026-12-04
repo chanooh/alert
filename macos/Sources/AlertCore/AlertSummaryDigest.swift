@@ -158,10 +158,30 @@ public struct AlertTxEnrichment: Equatable, Sendable {
     }
 }
 
+public struct InboxDisplayEntry: Identifiable, Equatable, Sendable {
+    public let primary: AlertHistoryItem
+    public let groupedItems: [AlertHistoryItem]
+    public let foldKey: String?
+
+    public var id: String { primary.id }
+    public var count: Int { groupedItems.count }
+    public var isFolded: Bool { groupedItems.count > 1 }
+    public var unreadCount: Int { groupedItems.reduce(0) { $0 + ($1.read ? 0 : 1) } }
+    public var hasUnread: Bool { unreadCount > 0 }
+
+    public init(primary: AlertHistoryItem, groupedItems: [AlertHistoryItem], foldKey: String? = nil) {
+        self.primary = primary
+        self.groupedItems = groupedItems
+        self.foldKey = foldKey
+    }
+}
+
 /// High-signal, scannable digest for the right-hand DetailView hero card and inbox row badges.
 public struct AlertSummaryDigest: Equatable, Sendable {
     public let isWalletMonitorAlert: Bool
     public let actionKind: AlertActionBadgeKind
+    public let isNftMint: Bool
+    public let nftTokenId: String
     public let chain: TradeChain?
     public let chainId: Int?
     public let chainDisplayName: String
@@ -218,6 +238,53 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         return TradeManualInput.validHash(txHash, chainId: id)
     }
 
+    /// Folding key for same-wallet, same-contract NFT mints.
+    /// Different wallets minting the same contract intentionally get distinct keys so each wallet notifies once.
+    public var nftMintFoldKey: String? {
+        guard isNftMint, !tokenAddress.isEmpty else { return nil }
+        let walletScope: String
+        if !payerWallet.isEmpty {
+            walletScope = payerWallet.lowercased()
+        } else if !groups.isEmpty {
+            walletScope = "group:" + groups.map { $0.lowercased() }.sorted().joined(separator: "/")
+        } else {
+            return nil
+        }
+        return "\(chainId ?? 0):\(tokenAddress.lowercased()):\(walletScope)"
+    }
+
+    public static func foldInboxItems(_ items: [AlertHistoryItem]) -> [InboxDisplayEntry] {
+        var entries: [InboxDisplayEntry] = []
+        var keyToIndex: [String: Int] = [:]
+        for item in items {
+            let digest = AlertSummaryDigest.parse(item)
+            if let key = digest.nftMintFoldKey {
+                if let idx = keyToIndex[key] {
+                    let existing = entries[idx]
+                    entries[idx] = InboxDisplayEntry(
+                        primary: existing.primary,
+                        groupedItems: existing.groupedItems + [item],
+                        foldKey: key
+                    )
+                } else {
+                    keyToIndex[key] = entries.count
+                    entries.append(InboxDisplayEntry(primary: item, groupedItems: [item], foldKey: key))
+                }
+            } else {
+                entries.append(InboxDisplayEntry(primary: item, groupedItems: [item], foldKey: nil))
+            }
+        }
+        return entries
+    }
+
+    public static func shouldSuppressSystemNotification(for item: AlertHistoryItem, priorHistory: [AlertHistoryItem]) -> Bool {
+        let digest = AlertSummaryDigest.parse(item)
+        guard let key = digest.nftMintFoldKey else { return false }
+        return priorHistory.contains { existing in
+            existing.id != item.id && AlertSummaryDigest.parse(existing).nftMintFoldKey == key
+        }
+    }
+
     public func merged(with enrichment: AlertTxEnrichment) -> AlertSummaryDigest {
         let resolvedToken = tokenAddress.isEmpty ? enrichment.tokenAddress : tokenAddress
         let resolvedSymbol = !enrichment.tokenSymbol.isEmpty ? enrichment.tokenSymbol : tokenSymbol
@@ -230,6 +297,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         return AlertSummaryDigest(
             isWalletMonitorAlert: isWalletMonitorAlert,
             actionKind: actionKind,
+            isNftMint: isNftMint,
+            nftTokenId: nftTokenId,
             chain: chain,
             chainId: chainId,
             chainDisplayName: chainDisplayName,
@@ -316,6 +385,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         }()
 
         // 3. Extract structured lines from WalletMonitor message
+        let isNftMint = rawKind == "nft-mint" || item.title.hasSuffix("nft-mint")
+        var nftTokenId = ""
         var payerWallet = item.trade?.wallet ?? ""
         var targetContract = item.trade?.target ?? ""
         var methodSelector = ""
@@ -377,7 +448,13 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 hasRawAtomicUnits = true
                 continue
             }
-            if line.hasPrefix("方向 ") || line.hasPrefix("资产 ") || line.hasPrefix("NFT #")
+            if line.hasPrefix("NFT #") {
+                if nftTokenId.isEmpty {
+                    nftTokenId = String(line.dropFirst("NFT #".count)).trimmingCharacters(in: .whitespaces)
+                }
+                continue
+            }
+            if line.hasPrefix("方向 ") || line.hasPrefix("资产 ")
                 || line.hasPrefix("消息接收地址 ") || line.hasPrefix("同类交互 ") {
                 continue
             }
@@ -457,6 +534,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         return AlertSummaryDigest(
             isWalletMonitorAlert: isWm,
             actionKind: actionKind,
+            isNftMint: isNftMint,
+            nftTokenId: nftTokenId,
             chain: chain,
             chainId: chainId,
             chainDisplayName: chainDisplayName,

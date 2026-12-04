@@ -400,4 +400,43 @@ final class LiveTradeEngineTests: XCTestCase {
         XCTAssertEqual(merged.walletTokenBalance, "12.83M")
         XCTAssertFalse(merged.hasRawAtomicUnits)
     }
+
+    func testNftMintFoldsPerWalletAndNotifiesDistinctWalletsFirstTime() {
+        let nft = "0x9999999999999999999999999999999999999999"
+        let w1 = "0x1111111111111111111111111111111111111111"
+        let w2 = "0x2222222222222222222222222222222222222222"
+        func makeMint(id: String, wallet: String, tokenId: String, createdAt: Int64) -> AlertHistoryItem {
+            AlertHistoryItem(
+                id: id,
+                level: .warning,
+                title: "WalletMonitor · nft-mint",
+                message: """
+                bsc · nft-mint · tentative
+                资产 \(nft)
+                group-alpha
+                NFT #\(tokenId)
+                付款钱包 \(wallet)
+                """,
+                createdAt: createdAt
+            )
+        }
+        let m1 = makeMint(id: "m1", wallet: w1, tokenId: "1", createdAt: 1000)
+        let m2 = makeMint(id: "m2", wallet: w1, tokenId: "2", createdAt: 2000)
+        let m3 = makeMint(id: "m3", wallet: w2, tokenId: "3", createdAt: 3000)
+
+        // First mint by w1 -> notifies; second mint by w1 -> suppressed; first mint by w2 -> notifies!
+        XCTAssertFalse(AlertSummaryDigest.shouldSuppressSystemNotification(for: m1, priorHistory: []))
+        XCTAssertTrue(AlertSummaryDigest.shouldSuppressSystemNotification(for: m2, priorHistory: [m1]))
+        XCTAssertFalse(AlertSummaryDigest.shouldSuppressSystemNotification(for: m3, priorHistory: [m2, m1]))
+
+        // Folding: w2 (1 item) + w1 (2 items folded into 1 card)
+        let folded = AlertSummaryDigest.foldInboxItems([m3, m2, m1])
+        XCTAssertEqual(folded.count, 2)
+        XCTAssertEqual(folded[0].primary.id, "m3")
+        XCTAssertFalse(folded[0].isFolded)
+        XCTAssertEqual(folded[1].primary.id, "m2")
+        XCTAssertTrue(folded[1].isFolded)
+        XCTAssertEqual(folded[1].count, 2)
+        XCTAssertEqual(folded[1].unreadCount, 2)
+    }
 }

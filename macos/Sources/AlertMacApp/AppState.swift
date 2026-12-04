@@ -197,6 +197,16 @@ final class AppState: ObservableObject {
         AlertTextParser.filterHistory(history, filter: selectedFilter, query: searchQuery)
     }
 
+    var foldedFilteredHistory: [InboxDisplayEntry] {
+        AlertSummaryDigest.foldInboxItems(filteredHistory)
+    }
+
+    func foldedSiblings(for item: AlertHistoryItem) -> [AlertHistoryItem] {
+        guard let key = AlertSummaryDigest.parse(item).nftMintFoldKey else { return [item] }
+        let matched = history.filter { AlertSummaryDigest.parse($0).nftMintFoldKey == key }
+        return matched.isEmpty ? [item] : matched
+    }
+
     var selectedAlert: AlertHistoryItem? {
         guard let selectedAlertId else { return nil }
         return history.first { $0.id == selectedAlertId }
@@ -522,6 +532,7 @@ final class AppState: ObservableObject {
     }
 
     func handleIncoming(_ event: SignedAlertEvent, localTest: Bool) {
+        let priorHistory = history
         guard let item = historyStore.recordIfNew(event, localTest: localTest) else { return }
         history = historyStore.list()
         if selectedAlertId == nil {
@@ -553,7 +564,8 @@ final class AppState: ObservableObject {
             }
         }
 
-        if config.notificationsEnabled && !config.isEffectivelySilent(nowMillis: nowMillis) {
+        let suppressRepeat = AlertSummaryDigest.shouldSuppressSystemNotification(for: item, priorHistory: priorHistory)
+        if !suppressRepeat && config.notificationsEnabled && !config.isEffectivelySilent(nowMillis: nowMillis) {
             notificationManager.post(item: item, playSound: config.soundEnabled)
         }
     }
@@ -579,6 +591,29 @@ final class AppState: ObservableObject {
         selectedAlertId = id
         if historyStore.markRead(id) {
             history = historyStore.list()
+        }
+    }
+
+    func selectFoldedEntry(_ entry: InboxDisplayEntry) {
+        selectedAlertId = entry.primary.id
+        var changed = false
+        for item in entry.groupedItems where !item.read {
+            if historyStore.markRead(item.id) { changed = true }
+        }
+        if changed {
+            history = historyStore.list()
+        }
+    }
+
+    func deleteFoldedGroup(_ items: [AlertHistoryItem]) {
+        let ids = Set(items.map(\.id))
+        let removed = historyStore.deleteMany(ids)
+        history = historyStore.list()
+        if let current = selectedAlertId, ids.contains(current) {
+            selectedAlertId = filteredHistory.first?.id
+        }
+        if !removed.isEmpty {
+            showToast("已删除整组 \(removed.count) 条 Mint 记录", undoItems: removed)
         }
     }
 
