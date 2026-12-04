@@ -1,0 +1,16 @@
+# Authenticated RPC relay
+
+This separate HTTPS process forwards requests only to explicitly configured HTTPS endpoints. It does not load wallet keys or sign transactions. Do not place actual tokens, upstream credentials, TLS keys, or private RPC URLs in the repository.
+
+Configuration is provided through the process environment:
+
+- `RELAY_TOKEN`: a random bearer token of at least 32 bytes.
+- `RELAY_TARGETS_JSON`: an object mapping target IDs to `{ "url": "https://...", "method": "POST" }`; `method` may be `GET` or `POST`. Optional `headers` are configured by the operator, not by clients.
+- `RELAY_TLS_CERT_FILE` and `RELAY_TLS_KEY_FILE`: certificate and private-key paths for the relay's public hostname.
+- `RELAY_HOST` and `RELAY_PORT`: listen address and port; defaults are `0.0.0.0` and `8443`.
+
+Start with `node rpc-relay.mjs` after providing these values securely. Clients send the configured HTTP method to `/v1/relay/<target-id>` with `Authorization: Bearer <token>`. Query parameters are appended to the configured URL; the host and path cannot be selected by clients. RPC POST bodies are passed through unchanged. Each distinct upstream API path must be registered separately.
+
+Use a valid certificate trusted by Android, restrict access at the firewall when possible, and rotate the bearer token if exposed. The relay must not be configured as an open proxy. Do not retry a transaction by constructing a new signed transaction after a timeout; clients may query the transaction hash and resend the same signed bytes.
+
+Run `node --test test/rpc-relay.test.mjs` for isolated tests. Tests use local HTTP only and never access configured services.
