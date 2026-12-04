@@ -4,6 +4,8 @@ import dev.chanooh.alert.alert.AlertEvent
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import java.util.Base64
+import org.json.JSONObject
 
 object AlertVerifier {
     /** Must match the server's bounded MQTT retry lifetime. */
@@ -35,4 +37,19 @@ object AlertVerifier {
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    // Call only after the original envelope has passed verify().
+    internal fun verifiedWalletEvent(event: AlertEvent, secret: String): JSONObject? {
+        val blob = event.walletEvent?.takeIf { it.length in 1..10923 } ?: return null
+        val signature = event.walletEventSignature?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) } ?: return null
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val expected = mac.doFinal("wm-event-v1\n${event.signature.lowercase()}\n$blob".toByteArray(Charsets.UTF_8)).toHex()
+        if (!MessageDigest.isEqual(expected.toByteArray(Charsets.US_ASCII), signature.lowercase().toByteArray(Charsets.US_ASCII))) return null
+        return runCatching {
+            val bytes = Base64.getUrlDecoder().decode(blob)
+            if (bytes.size > 8192) null
+            else JSONObject(String(bytes, Charsets.UTF_8)).takeIf { it.optInt("version") == 1 }
+        }.getOrNull()
+    }
 }

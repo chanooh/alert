@@ -30,7 +30,9 @@ data class AlertEvent(
     val message: String,
     val createdAt: Long,
     val signature: String,
-    val trade: AlertTradeContext? = null
+    val trade: AlertTradeContext? = null,
+    val walletEvent: String? = null,
+    val walletEventSignature: String? = null
 ) {
     fun canonical(): String = (listOf(
         id,
@@ -53,7 +55,9 @@ data class AlertEvent(
                 message = json.getString("message"),
                 createdAt = json.getLong("createdAt"),
                 signature = json.getString("signature"),
-                trade = if (json.has("trade")) AlertTradeContext.fromJson(json.getJSONObject("trade")) else null
+                trade = if (json.has("trade")) AlertTradeContext.fromJson(json.getJSONObject("trade")) else null,
+                walletEvent = json.opt("walletEvent") as? String,
+                walletEventSignature = json.opt("walletEventSignature") as? String
             )
         }
     }

@@ -15,6 +15,7 @@ import { AutoDexClient } from './auto-dex.mjs';
 import { KyberClient } from './kyber.mjs';
 import { EvmWalletHoldings, mergeWalletHoldings } from './wallet-holdings.mjs';
 import { valuedHolding } from './portfolio-prices.mjs';
+import { decodeCatalog } from './signature-catalog.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function name() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const withdrawalTopic = id('Withdrawal(address,uint256)').toLowerCase();
@@ -44,6 +45,27 @@ const serializeFees = fees => fees?.type === 'eip1559'
   ? { type: 'eip1559', maxFeePerGas: fees.maxFeePerGas.toString(), maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString() }
   : fees?.gasPrice != null ? { type: 'legacy', gasPrice: fees.gasPrice.toString() } : undefined;
 const transferTopic = id('Transfer(address,address,uint256)').toLowerCase();
+function traceNativeDelta(trace, wallet, tx) {
+  if(!wallet||!trace||trace.error||trace.from?.toLowerCase()!==tx.from?.toLowerCase()||
+    trace.to?.toLowerCase()!==tx.to?.toLowerCase()||!Array.isArray(trace.calls)&&trace.calls!=null) return null;
+  if(BigInt(tx.value??0)>0n&&(!/^0x[\da-f]{1,64}$/i.test(trace.value??'')||BigInt(trace.value)!==BigInt(tx.value))) return null;
+  const stack=[trace];
+  let net=0n, seen=0;
+  while(stack.length) {
+    const child=stack.pop();
+    if(++seen>512||!child||typeof child!=='object') return null;
+    if(child.error) continue;
+    if(![undefined,null].includes(child.calls)&&!Array.isArray(child.calls)) return null;
+    if(Array.isArray(child.calls)) stack.push(...child.calls.slice(0,513));
+    if(!['CALL','CREATE','CREATE2','SELFDESTRUCT'].includes(child.type?.toUpperCase())) continue;
+    const from=child.from?.toLowerCase(),to=child.to?.toLowerCase();
+    if(typeof child.value!=='string'||!/^0x[\da-f]{1,64}$/i.test(child.value)||from===to) continue;
+    const value=BigInt(child.value);
+    if(from===wallet) net-=value;
+    else if(to===wallet) net+=value;
+  }
+  return seen===1&&trace.type?.toUpperCase()!=='CALL'?null:net;
+}
 function assetReceived(receipt, entry) {
   if (!receipt || !entry || entry.kind !== 'buy' || BigInt(receipt.status) !== 1n) return undefined;
   let net = 0n, seen = false;
@@ -59,7 +81,7 @@ export function publicError(error) {
 }
 
 export class TradeRuntime {
-  constructor({ loadSigner, createPool, createOuter = options => new OuterDexClient(options), sleep = wait } = {}) {
+  constructor({ loadSigner, createPool, createReadPool, createOuter = options => new OuterDexClient(options), sleep = wait } = {}) {
     this.loadSigner = loadSigner ?? (async directory => {
       const bundled = new URL('./WalletVault/loader.mjs', import.meta.url);
       const { createWalletLoader } = await import(existsSync(bundled) ? bundled.href : '/Users/czl/projects/tttbot/WalletVault/loader.mjs');
@@ -67,6 +89,7 @@ export class TradeRuntime {
       return createWalletLoader({ directory }).load('PRIVATE_KEY', secret => privateKeyToAccount(secret.startsWith('0x') ? secret : `0x${secret}`));
     });
     this.createPool = createPool ?? ((chainId, urls) => new RpcPool(chainId, urls));
+    this.createReadPool = createReadPool ?? ((chainId, urls) => new RpcPool(chainId, urls, {timeoutMs:1800}));
     this.createOuter = createOuter; this.sleep = sleep; this.initPromise = null; this.chains = new Map(); this.analyses = new Map(); this.queues = new Map(); this.nonces = new Map(); this.blocked = new Map(); this.tokenMetaCache = new Map();
   }
   async init({ chains, receiptTimeoutMs = 30000, approvalTimeoutMs = 600000, vaultDirectory = '/Users/czl/projects/tttbot/WalletVault/private', stateDirectory = join(homedir(), 'Library/Application Support/Alert/TradeRuntime') } = {}) {
@@ -247,19 +270,36 @@ export class TradeRuntime {
     this.tokenMetaCache.set(key, meta);
     return meta;
   }
-  async txDigest({ chainId, txHash, wallet, token } = {}) {
-    const pool = this.pool(chainId);
+  async txDigest({ chainId, txHash, wallet, token, rpcUrls, nativeDecimals: suppliedDecimals, blockHash, blockHeight } = {}) {
+    const readOnly = Array.isArray(rpcUrls) && rpcUrls.length > 0;
+    if(readOnly && (!validChain(chainId)||rpcUrls.length>4||rpcUrls.some(value=>{
+      try { const url=new URL(value); return !['http:','https:'].includes(url.protocol); } catch { return true; }
+    }))) throw new RuntimeError('INVALID_ARGUMENT','Invalid read-only RPC configuration');
+    const key=readOnly?JSON.stringify([chainId,rpcUrls]):null;
+    this.digestPools??=new Map();
+    if(key&&!this.digestPools.has(key)) {
+      if(this.digestPools.size>=24) this.digestPools.delete(this.digestPools.keys().next().value);
+      this.digestPools.set(key,this.createReadPool(chainId,rpcUrls));
+    }
+    const pool = readOnly?this.digestPools.get(key):this.pool(chainId);
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash ?? '')) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid transaction hash');
     const [tx, receipt] = await Promise.all([
       pool.call('eth_getTransactionByHash', [txHash]),
       pool.call('eth_getTransactionReceipt', [txHash])
     ]);
     if (!tx || !receipt) throw new RuntimeError('SOURCE_NOT_FOUND', 'Transaction or receipt unavailable');
+    const same=(value,expected)=>typeof value==='string'&&value.toLowerCase()===expected?.toLowerCase();
+    if(readOnly&&(!same(tx.hash,txHash)||!same(receipt.transactionHash,txHash)||!same(tx.blockHash,receipt.blockHash)||
+      (blockHash&&!same(tx.blockHash,blockHash))||
+      (blockHeight!=null&&(!/^0x[\da-f]+$/i.test(receipt.blockNumber??'')||BigInt(receipt.blockNumber)!==BigInt(blockHeight)))||
+      !Array.isArray(receipt.logs)))
+      throw new RuntimeError('SOURCE_MISMATCH','Transaction identity or block changed');
     const actor = wallet && /^0x[0-9a-fA-F]{40}$/.test(wallet) ? getAddress(wallet).toLowerCase() : (tx.from ? getAddress(tx.from).toLowerCase() : '');
     const target = tx.to ? getAddress(tx.to).toLowerCase() : '';
     const selector = typeof tx.input === 'string' && tx.input.length >= 10 ? tx.input.slice(0, 10).toLowerCase() : '';
     const txValue = BigInt(tx.value ?? 0);
-    const nativeDecimals = this.nativeDecimals.get(chainId) ?? 18;
+    const nativeDecimals = readOnly&&Number.isInteger(suppliedDecimals)&&suppliedDecimals>=0&&suppliedDecimals<=255
+      ?suppliedDecimals:this.nativeDecimals?.get(chainId) ?? 18;
     const nativeSymbol = NATIVE_SYMBOL_BY_CHAIN[chainId] ?? '原生币';
     const net = new Map();
     const wrapped = WRAPPED_NATIVE_BY_CHAIN[chainId];
@@ -280,6 +320,8 @@ export class TradeRuntime {
     }
     const positives = [...net].filter(([, v]) => v > 0n);
     const negatives = [...net].filter(([, v]) => v < 0n).map(([a, v]) => [a, -v]);
+    const canTrace=readOnly&&receipt.status==='0x1'&&actor&&(txValue>0n||negatives.length&&!positives.length);
+    const trace=canTrace?Promise.resolve(pool.readTrace?.(txHash)).then(value=>traceNativeDelta(value,actor,tx)).catch(()=>null):null;
     const quotes = QUOTE_TOKENS_BY_CHAIN[chainId] ?? new Set();
     let targetToken = token && /^0x[0-9a-fA-F]{40}$/.test(token) ? getAddress(token).toLowerCase() : '';
     if (!targetToken) {
@@ -288,16 +330,27 @@ export class TradeRuntime {
       targetToken = nonQuoteIn?.[0] ?? nonQuoteOut?.[0] ?? positives[0]?.[0] ?? negatives[0]?.[0] ?? '';
     }
     const assetsToFetch = [...new Set([targetToken, positives[0]?.[0], negatives[0]?.[0]].filter(Boolean))];
-    const metas = new Map(await Promise.all(assetsToFetch.map(async a => [a, await this.readTokenMeta(pool, chainId, a)])));
+    const metas = new Map(await Promise.all(assetsToFetch.map(async a => {
+      if(!readOnly) return [a,await this.readTokenMeta(pool,chainId,a)];
+      const [raw,symbol]=await Promise.all([
+        this.readUint(pool,a,'decimals',[]).catch(()=>null),
+        pool.call('eth_call',[{to:a,data:erc20.encodeFunctionData('symbol',[])},'latest']).then(
+          x=>String(erc20.decodeFunctionResult('symbol',x)[0]).replace(/[\x00-\x1f\x7f]/g,'').slice(0,24)).catch(()=>'')
+      ]);
+      return [a,{decimals:raw!==null&&raw>=0n&&raw<=255n?Number(raw):null,symbol}];
+    })));
     const targetMeta = targetToken ? metas.get(targetToken) : null;
     const formatLeg = (asset, raw, estimated = false) => {
       if (asset === 'native') return { amount: formatUnitsExact(raw, nativeDecimals), symbol: nativeSymbol, asset: '', estimated };
-      const m = metas.get(asset) ?? { decimals: 18, symbol: '' };
+      const m = metas.get(asset) ?? { decimals: null, symbol: '' };
+      if(m.decimals==null) return {amount:raw.toString(),symbol:(m.symbol||`${asset.slice(0,6)}…${asset.slice(-4)}`)+' 原子单位',asset,estimated,atomic:true};
       return { amount: formatUnitsExact(raw, m.decimals), symbol: m.symbol || `${asset.slice(0, 6)}…${asset.slice(-4)}`, asset, estimated };
     };
     let outLeg = null;
     let inLeg = null;
-    if (txValue > 0n) outLeg = formatLeg('native', txValue);
+    const nativeDelta=await trace;
+    if (nativeDelta!=null&&nativeDelta<0n) outLeg = formatLeg('native', -nativeDelta);
+    else if (nativeDelta==null && txValue > 0n && actor===tx.from?.toLowerCase() && receipt.status!=='0x0') outLeg = formatLeg('native', txValue, true);
     else if (negatives.length) {
       const primaryOut = negatives.find(([a]) => a === targetToken) ?? negatives[0];
       outLeg = formatLeg(primaryOut[0], primaryOut[1]);
@@ -305,12 +358,14 @@ export class TradeRuntime {
     if (positives.length) {
       const primaryIn = positives.find(([a]) => a === targetToken) ?? positives[0];
       inLeg = formatLeg(primaryIn[0], primaryIn[1]);
-    } else if (txValue === 0n && negatives.length && unwrappedNative > 0n) {
+    } else if (nativeDelta!=null && nativeDelta>0n) {
+      inLeg = formatLeg('native', nativeDelta);
+    } else if (nativeDelta==null && txValue === 0n && negatives.length && unwrappedNative > 0n) {
       inLeg = formatLeg('native', unwrappedNative, true);
     }
     let walletTokenBalance = null;
     let myTokenBalance = null;
-    if (targetToken && targetMeta) {
+    if (targetToken && targetMeta?.decimals!=null) {
       const [wBal, mBal] = await Promise.all([
         actor ? this.readUint(pool, targetToken, 'balanceOf', [actor]).catch(() => null) : Promise.resolve(null),
         this.address ? this.readUint(pool, targetToken, 'balanceOf', [this.address]).catch(() => null) : Promise.resolve(null)
@@ -330,7 +385,14 @@ export class TradeRuntime {
       outLeg,
       inLeg,
       walletTokenBalance,
-      myTokenBalance
+      myTokenBalance,
+      note: readOnly ? [
+        receipt.status==='0x0'?'交易执行失败':null,
+        selector ? (()=>{const candidates=[...new Set((tx.input.length<=16384?decodeCatalog(tx.input):[]).map(match=>match.signature))];
+          return candidates.length===1?`ABI 候选：${candidates[0]}`:candidates.length>1?`ABI 签名冲突（${candidates.length} 个候选）`:'未匹配本地 ABI';})():null,
+        unwrappedNative>0n&&inLeg?.estimated?'原生币流入为解包估算，未核实最终收款方':null,
+        txValue>0n&&outLeg?.estimated?'原生币为交易附带金额，未扣退款':null,
+      ].filter(Boolean).join(' · '):undefined
     };
   }
   async portfolio({ chainId, discoverHoldings=false, credentialsFile, proxy } = {}) {

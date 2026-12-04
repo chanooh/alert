@@ -462,20 +462,29 @@ public actor LiveTradeEngine: TradeEngine {
         await replaceTransaction(method: "speedUp", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "加速", settings: settings)
     }
 
-    public func txDigest(chainId: Int, txHash: String, wallet: String, token: String, settings: TradeSettings) async -> AlertTxEnrichment? {
-        guard chainId != TradeChain.solanaTradeId else { return nil }
+    public func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment? {
         do {
-            try await ensureInitialized(settings)
             var params: [String: Any] = ["chainId": chainId, "txHash": txHash]
             if !wallet.isEmpty { params["wallet"] = wallet }
             if !token.isEmpty { params["token"] = token }
-            let data = try await worker.call(method: "txDigest", params: params, timeout: .seconds(12))
+            if let blockHeight { params["blockHeight"] = blockHeight }
+            if let blockHash { params["blockHash"] = blockHash }
+            if chainId == TradeChain.solanaTradeId {
+                let urls = solanaURLs(settings)
+                if !urls.isEmpty { params["rpcUrls"] = Array(urls.prefix(3)) }
+            } else {
+                let config = try configuration(settings)
+                guard let chain = config.chains.first(where: { $0.chainId == chainId }) else { return nil }
+                params["rpcUrls"] = Array(chain.urls.prefix(3))
+                params["nativeDecimals"] = chain.nativeDecimals
+            }
+            let data = try await worker.call(method: method("txDigest", chainId), params: params, timeout: .seconds(12))
             guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
             func parseLeg(_ obj: Any?) -> AlertFlowLeg? {
                 guard let dict = obj as? [String: Any],
                       let rawAmount = dict["amount"] as? String else { return nil }
                 return AlertFlowLeg(
-                    amountText: AlertAmountFormatter.compactDecimal(rawAmount),
+                    amountText: dict["atomic"] as? Bool == true ? rawAmount : AlertAmountFormatter.compactDecimal(rawAmount),
                     symbol: dict["symbol"] as? String ?? "",
                     assetAddress: dict["asset"] as? String ?? "",
                     isEstimated: dict["estimated"] as? Bool == true
@@ -495,7 +504,8 @@ public actor LiveTradeEngine: TradeEngine {
                 outLeg: parseLeg(row["outLeg"]),
                 inLeg: parseLeg(row["inLeg"]),
                 walletTokenBalance: wBal,
-                myTokenBalance: mBal
+                myTokenBalance: mBal,
+                note: (row["note"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
         } catch {
             return nil
@@ -550,18 +560,22 @@ public actor LiveTradeEngine: TradeEngine {
         let supplied = settings.walletVaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultVault = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("projects/tttbot/WalletVault/private").path
         let vault = supplied.isEmpty ? defaultVault : (supplied as NSString).expandingTildeInPath
+        let endpoints = solanaURLs(settings)
+        var args: [String: Any] = ["vaultDirectory": vault]
+        if !endpoints.isEmpty { args["rpcUrls"] = Array(endpoints.prefix(12)) }
+        _ = try await worker.call(method: "solana:init", params: args, timeout: .seconds(20))
+    }
+
+    private func solanaURLs(_ settings: TradeSettings) -> [String] {
         let urls = settings.profile(for: .solana).rpcUrl.split(whereSeparator: { $0 == "," || $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let registryURLs = registryChains().first { $0["name"] as? String == "solana" }
             .flatMap { $0["endpoints"] as? [[String: Any]] }?.compactMap { $0["url"] as? String } ?? []
         var seen = Set<String>()
-        let endpoints = (urls + registryURLs).filter { raw in
+        return (urls + registryURLs).filter { raw in
             guard let url = URL(string: raw), url.scheme == "https" || url.scheme == "http", url.host != nil else { return false }
             return seen.insert(raw).inserted
         }
-        var args: [String: Any] = ["vaultDirectory": vault]
-        if !endpoints.isEmpty { args["rpcUrls"] = Array(endpoints.prefix(12)) }
-        _ = try await worker.call(method: "solana:init", params: args, timeout: .seconds(20))
     }
 
     private func registryChains() -> [[String: Any]] {

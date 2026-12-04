@@ -7,10 +7,10 @@ export class RpcPool {
     this.chainId = chainId; this.urls = urls; this.fetchFn = fetchFn; this.timeoutMs = timeoutMs;
     this.verified = new Set(); this.next = 0; this.id = 0;
   }
-  async direct(url, method, params) {
+  async direct(url, method, params, timeoutMs=this.timeoutMs) {
     const requestId = ++this.id;
     const response = await this.fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }), signal: AbortSignal.timeout(this.timeoutMs) });
+      body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }), signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw new Error('RPC transport failure');
     const body = await response.json();
     if (!body || body.jsonrpc !== '2.0' || body.id !== requestId) throw new Error('Invalid RPC response identity');
@@ -35,6 +35,12 @@ export class RpcPool {
       }
     }
     throw new RuntimeError('RPC_UNAVAILABLE', `No verified RPC available for chain ${this.chainId}`);
+  }
+  async readTrace(txHash) {
+    const url=this.urls[this.next];
+    if(!this.verified.has(url)) return null;
+    try {return await this.direct(url,'debug_traceTransaction',[txHash,{tracer:'callTracer',timeout:'800ms'}],1200);}
+    catch {return null;}
   }
   // Never submit signed bytes to a second endpoint after an ambiguous response.
   async broadcast(raw) {

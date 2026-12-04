@@ -76,6 +76,7 @@ final class AppState: ObservableObject {
     @Published private(set) var walletRefreshDate: Date?
     @Published private(set) var txEnrichments: [String: AlertTxEnrichment] = [:]
     private var txEnrichmentInFlight: Set<String> = []
+    private var txEnrichmentTimes: [String: Date] = [:]
     private var walletRefreshAttempt: Date?
     private var queuedPortfolioSync = false
     @Published var selectedFilter: InboxFilter = .all
@@ -385,16 +386,31 @@ final class AppState: ObservableObject {
         await tradeEngine.transactionHistory(chainId: chainId, token: token, settings: settings)
     }
 
-    func enrichment(for digest: AlertSummaryDigest) -> AlertTxEnrichment? {
-        guard let chainId = digest.chainId, !digest.txHash.isEmpty else { return nil }
-        return txEnrichments["\(chainId):\(digest.txHash.lowercased())"]
+    private func enrichmentKey(for digest: AlertSummaryDigest, chainId: Int) -> String {
+        let normalize: (String) -> String = { TradeChain.normalizedIdentifier($0, chainId: chainId) }
+        return [String(chainId), normalize(digest.txHash), normalize(digest.payerWallet),
+                normalize(digest.tokenAddress), String(digest.blockHeight ?? -1), digest.blockHash ?? ""].joined(separator: ":")
     }
 
-    func loadTxEnrichmentIfNeeded(for digest: AlertSummaryDigest, force: Bool = false) async {
+    func enrichment(for digest: AlertSummaryDigest) -> AlertTxEnrichment? {
+        guard let chainId = digest.chainId, !digest.txHash.isEmpty else { return nil }
+        let key = enrichmentKey(for: digest, chainId: chainId)
+        guard let date = txEnrichmentTimes[key], Date().timeIntervalSince(date) < 300 else { return nil }
+        return txEnrichments[key]
+    }
+
+    func loadTxEnrichmentIfNeeded(for digest: AlertSummaryDigest, force: Bool = false, prefetch: Bool = false) async {
         guard digest.canEnrichOnChain, let chainId = digest.chainId else { return }
-        let key = "\(chainId):\(digest.txHash.lowercased())"
-        if !force, txEnrichments[key] != nil { return }
+        let key = enrichmentKey(for: digest, chainId: chainId)
+        if !force, enrichment(for: digest) != nil { return }
+        if prefetch && txEnrichmentInFlight.count >= 2 { return }
         guard !txEnrichmentInFlight.contains(key) else { return }
+        while txEnrichmentInFlight.count >= 2 {
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            if enrichment(for: digest) != nil && !force { return }
+            if txEnrichmentInFlight.contains(key) { return }
+        }
+        guard !Task.isCancelled else { return }
         txEnrichmentInFlight.insert(key)
         defer { txEnrichmentInFlight.remove(key) }
         let settings = config.trade
@@ -403,8 +419,17 @@ final class AppState: ObservableObject {
             txHash: digest.txHash,
             wallet: digest.payerWallet,
             token: digest.tokenAddress,
+            blockHeight: digest.blockHeight,
+            blockHash: digest.blockHash,
             settings: settings
         ) {
+            guard !Task.isCancelled else { return }
+            if txEnrichmentTimes[key] == nil, txEnrichmentTimes.count >= 128,
+               let oldest = txEnrichmentTimes.min(by: { $0.value < $1.value })?.key {
+                txEnrichmentTimes.removeValue(forKey: oldest)
+                txEnrichments.removeValue(forKey: oldest)
+            }
+            txEnrichmentTimes[key] = Date()
             txEnrichments[key] = result
         }
     }
@@ -540,28 +565,9 @@ final class AppState: ObservableObject {
         }
         nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
 
-        if config.trade.autoPrefetchOnAlert, let intent = TradeNoticeIntent.resolve(item), intent.isReady(in: item) {
-            let settings = config.trade
-            let id = intent.chainId
-            let prepared: AlertHistoryItem?
-            if item.trade != nil {
-                prepared = item
-            } else {
-                prepared = TradeManualInput.context(chainId: id, route: intent.route,
-                    token: intent.token(in: item) ?? "", txHash: intent.sourceHash(in: item) ?? "").map {
-                        AlertHistoryItem(id: item.id, level: item.level, title: item.title, message: item.message,
-                                         createdAt: item.createdAt, trade: $0)
-                    }
-            }
-            if let prepared, let chain = TradeChain.from(chainId: id) ?? (settings.customChain(id: id) == nil ? nil : .custom) {
-                let amount = chain == .custom
-                    ? (settings.customChain(id: id)?.quickAmounts.first ?? "")
-                    : (settings.profile(for: chain).quickAmounts.first ?? "")
-                Task {
-                    _ = await analyzeTrade(for: prepared, chain: chain, route: intent.route, amountText: amount,
-                                           slippage: settings.defaultSlippage, gas: settings.defaultGas)
-                }
-            }
+        if !localTest, config.trade.autoPrefetchOnAlert {
+            let digest = AlertSummaryDigest.parse(item, customChains: config.trade.customChains)
+            if digest.canEnrichOnChain { Task { await loadTxEnrichmentIfNeeded(for: digest, prefetch: true) } }
         }
 
         let suppressRepeat = AlertSummaryDigest.shouldSuppressSystemNotification(for: item, priorHistory: priorHistory)

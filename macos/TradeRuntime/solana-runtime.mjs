@@ -127,6 +127,32 @@ export class SolanaRuntime {
     }
     throw fail('RPC_UNAVAILABLE','No verified Solana mainnet RPC could complete the request');
   }
+  async txDigest({txHash,wallet,token,rpcUrls=[DEFAULT_RPC],blockHeight}={}) {
+    signature(txHash);
+    if(wallet) pubkey(wallet);
+    if(token) pubkey(token);
+    if(!Array.isArray(rpcUrls)||!rpcUrls.length||rpcUrls.length>4||rpcUrls.some(value=>{
+      try{return !['http:','https:'].includes(new URL(value).protocol);}catch{return true;}
+    })) throw fail('INVALID_ARGUMENT','Invalid read-only Solana RPC configuration');
+    this.digestEndpoints??=new Map();
+    for(const url of new Set(rpcUrls)) {
+      try {
+        if(!this.digestEndpoints.has(url)) {
+          if(this.digestEndpoints.size>=16) this.digestEndpoints.delete(this.digestEndpoints.keys().next().value);
+          this.digestEndpoints.set(url,{rpc:this.createConnection(url)});
+        }
+        const entry=this.digestEndpoints.get(url);
+        entry.verify??=entry.rpc.getGenesisHash().then(hash=>hash===MAINNET_GENESIS).catch(()=>{
+          entry.verify=null;return false;
+        });
+        if(!await entry.verify)continue;
+        const tx=await entry.rpc.getSourceTransaction(txHash);
+        if(tx?.transaction?.signatures?.[0]!==txHash||!tx.meta||blockHeight!=null&&tx.slot!==blockHeight) continue;
+        return digestSolanaTransaction(tx,{txHash,wallet,token});
+      } catch { /* A missing receipt or unavailable provider may be available on the next RPC. */ }
+    }
+    throw fail('SOURCE_NOT_FOUND','Solana transaction unavailable or slot changed');
+  }
   async asset(rpc,mint) {
     if(mint===SOL)return {mint,decimals:9,symbol:'SOL',program:TOKEN_PROGRAM_ID};
     const publicKey=pubkey(mint), info=await rpc.getAccountInfo(publicKey);
@@ -389,4 +415,45 @@ export class SolanaRuntime {
     return {account:String(this.signer.publicKey),holdings:holdings.map(row=>valuedHolding({...row,...this.priceBook?.price(row.token)})),orders,blocked:[],
       walletCoverage:this.walletCoverage?[this.walletCoverage]:[]};
   }
+}
+
+export function digestSolanaTransaction(tx,{txHash,wallet,token}={}) {
+  const msg=tx.transaction.message, meta=tx.meta;
+  const keys=msg.accountKeys.map(key=>String(key.pubkey??key));
+  const actor=wallet||keys[0]||'', i=keys.indexOf(actor), net=new Map(), decimals=new Map();
+  const owners=new Map([...meta.preTokenBalances??[],...meta.postTokenBalances??[]]
+    .filter(row=>row.owner).map(row=>[row.accountIndex,row.owner]));
+  for(const [delta,rows] of [[-1n,meta.preTokenBalances??[]],[1n,meta.postTokenBalances??[]]]) {
+    for(const row of rows) {
+      if((row.owner??owners.get(row.accountIndex))!==actor) continue;
+      const ui=row.uiTokenAmount, amount=ui?.amount;
+      if(typeof amount!=='string'||!/^\d{1,20}$/.test(amount)) continue;
+      net.set(row.mint,(net.get(row.mint)??0n)+delta*BigInt(amount));
+      if(Number.isInteger(ui.decimals)&&ui.decimals>=0&&ui.decimals<=255)
+        decimals.set(row.mint,decimals.has(row.mint)&&decimals.get(row.mint)!==ui.decimals?null:ui.decimals);
+    }
+  }
+  const pre=meta.preBalances?.[i], post=meta.postBalances?.[i];
+  if(i>=0&&Number.isSafeInteger(pre)&&Number.isSafeInteger(post)&&(i!==0||Number.isSafeInteger(meta.fee))) {
+    net.set(SOL,BigInt(post)-BigInt(pre)+(i===0?BigInt(meta.fee):0n));decimals.set(SOL,9);
+  }
+  const signed=direction=>[...net].filter(([,value])=>value*direction>0n);
+  const primary=(rows)=>rows.find(([mint])=>mint===token)??rows[0];
+  const out=primary(signed(-1n)), incoming=primary(signed(1n));
+  const known=mint=>mint==='So11111111111111111111111111111111111111112'?'WSOL':
+    mint==='Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'?'USDT':symbolFor(mint);
+  const leg=entry=>{
+    if(!entry)return null;
+    const [mint,value]=entry, scale=decimals.get(mint), symbol=known(mint)||`${mint.slice(0,6)}…${mint.slice(-4)}`;
+    const atoms=value<0n?-value:value;
+    return {asset:mint===SOL?'':mint,amount:scale==null?atoms.toString():formatUnitsExact(atoms,scale),
+      symbol:scale==null?symbol+' 原子单位':symbol,atomic:scale==null,estimated:false};
+  };
+  const primaryMint=token||[incoming?.[0],out?.[0]].find(mint=>mint&&mint!==SOL)||'';
+  const instructions=(msg.instructions??[]).filter(ix=>ix.program!=='system'&&ix.program!=='spl-token'&&ix.program!=='spl-associated-token-account');
+  const action=instructions.find(ix=>ix.programId===PUMP)??instructions[0];
+  const target=action?.programId??keys[action?.programIdIndex]??'';
+  return {txHash,wallet:actor,token:primaryMint,tokenSymbol:known(primaryMint),target,selector:action?.parsed?.type??'',
+    outLeg:meta.err?null:leg(out),inLeg:meta.err?null:leg(incoming),
+    note:meta.err?'交易执行失败':action?.parsed?.type?`Solana 指令：${action.parsed.type}`:'资金流根据交易前后余额；SOL 可能包含账户租金'};
 }

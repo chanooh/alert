@@ -3,14 +3,27 @@ package dev.chanooh.alert.security
 import dev.chanooh.alert.alert.AlertEvent
 import dev.chanooh.alert.alert.AlertLevel
 import dev.chanooh.alert.alert.AlertTradeContext
+import dev.chanooh.alert.alert.walletEventSummary
 import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AlertVerifierTest {
+    @Test
+    fun walletEventFixtureUsesOnlyIndependentlyVerifiedData() {
+        val fixture = requireNotNull(javaClass.getResourceAsStream("/wallet-event-v1.json")).use { it.readBytes() }
+        val event = AlertEvent.fromJson(fixture)
+        assertTrue(AlertVerifier.verify(event, "device-1", "test-secret", 1710000000000L))
+        val verified = requireNotNull(AlertVerifier.verifiedWalletEvent(event, "test-secret"))
+        assertTrue(requireNotNull(walletEventSummary(verified)).contains("1.23 BNB"))
+        val tampered = event.copy(walletEvent = event.walletEvent + "x")
+        assertTrue(AlertVerifier.verify(tampered, "device-1", "test-secret", 1710000000000L))
+        assertNull(AlertVerifier.verifiedWalletEvent(tampered, "test-secret"))
+    }
     @Test
     fun acceptsServerTradeVectorAndRejectsTampering() {
         val trade = AlertTradeContext(

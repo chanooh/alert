@@ -549,7 +549,7 @@ private fun AlertHistoryCard(
                 )
 
                 Text(
-                    text = item.message,
+                    text = item.walletSummary ?: item.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,

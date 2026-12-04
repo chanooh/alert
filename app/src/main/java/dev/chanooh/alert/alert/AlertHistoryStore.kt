@@ -15,7 +15,8 @@ data class AlertHistoryItem(
     val createdAt: Long,
     val acknowledged: Boolean,
     val read: Boolean = false,
-    val trade: AlertTradeContext? = null
+    val trade: AlertTradeContext? = null,
+    val walletSummary: String? = null
 )
 
 /**
@@ -41,7 +42,7 @@ object AlertHistoryStore {
         }
     }
 
-    fun record(context: Context, event: AlertEvent) {
+    fun record(context: Context, event: AlertEvent, walletSummary: String? = null) {
         init(context)
         synchronized(lock) {
             val current = read(preferences!!)
@@ -54,7 +55,8 @@ object AlertHistoryStore {
                 createdAt = event.createdAt,
                 acknowledged = existing?.acknowledged ?: false,
                 read = existing?.read ?: false,
-                trade = event.trade
+                trade = event.trade,
+                walletSummary = walletSummary
             )
             val updated = (current.filterNot { it.id == event.id } + item)
                 .sortedByDescending { it.createdAt }
@@ -185,7 +187,8 @@ object AlertHistoryStore {
                             createdAt = item.getLong("createdAt"),
                             acknowledged = acknowledged,
                             read = item.optBoolean("read", acknowledged),
-                            trade = item.optJSONObject("trade")?.let(AlertTradeContext::fromJson)
+                            trade = item.optJSONObject("trade")?.let(AlertTradeContext::fromJson),
+                            walletSummary = item.opt("walletSummary") as? String
                         )
                     )
                 }
@@ -206,6 +209,7 @@ object AlertHistoryStore {
                     .put("acknowledged", item.acknowledged)
                     .put("read", item.read)
                     .apply { item.trade?.let { put("trade", it.json()) } }
+                    .apply { item.walletSummary?.let { put("walletSummary", it) } }
             )
         }
         check(preferences!!.edit().putString(KEY_ITEMS, json.toString()).commit()) {

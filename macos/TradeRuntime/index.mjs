@@ -3,7 +3,7 @@ import { TradeRuntime, publicError } from './runtime.mjs';
 
 const runtime = new TradeRuntime();
 let solana;
-const solanaMethods=['init','analyze','quote','holdingQuote','balance','execute','status','intents','portfolio'];
+const solanaMethods=['init','analyze','quote','holdingQuote','balance','execute','status','intents','portfolio','txDigest'];
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of input) {
   if (!line.trim()) continue;

@@ -72,10 +72,25 @@ public enum AlertVerifier {
         nowMillis: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) -> SignedAlertEvent? {
         guard payload.count > 0, payload.count <= 64 * 1024 else { return nil }
-        guard let event = try? JSONDecoder().decode(SignedAlertEvent.self, from: payload) else {
+        guard var event = try? JSONDecoder().decode(SignedAlertEvent.self, from: payload),
+              verify(event, expectedDeviceId: expectedDeviceId, secret: secret, nowMillis: nowMillis) else {
             return nil
         }
-        return verify(event, expectedDeviceId: expectedDeviceId, secret: secret, nowMillis: nowMillis) ? event : nil
+        if let blob = event.walletEvent, blob.utf8.count <= 10923,
+           let mac = event.walletEventSignature, mac.utf8.count == 64, let bytes = hexToData(mac) {
+            let base = event.signature.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let message = Data("wm-event-v1\n\(base)\n\(blob)".utf8)
+            let key = SymmetricKey(data: Data(secret.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+            if HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: message, using: key) {
+                let base64 = blob.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                let padded = base64 + String(repeating: "=", count: (4 - base64.count % 4) % 4)
+                if let raw = Data(base64Encoded: padded), raw.count <= 8192,
+                   let details = try? JSONDecoder().decode(WalletEvent.self, from: raw), details.version == 1 {
+                    event.verifiedWalletEvent = details
+                }
+            }
+        }
+        return event
     }
 
     private static func hexToData(_ hex: String) -> Data? {

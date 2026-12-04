@@ -44,6 +44,13 @@ public struct SignedAlertEvent: Codable, Equatable, Sendable {
     public let createdAt: Int64
     public let signature: String
     public let trade: AlertTradeContext?
+    let walletEvent: String?
+    let walletEventSignature: String?
+    public internal(set) var verifiedWalletEvent: WalletEvent? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, deviceId, level, title, message, createdAt, signature, trade, walletEvent, walletEventSignature
+    }
 
     public init(
         id: String,
@@ -63,6 +70,22 @@ public struct SignedAlertEvent: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.signature = signature
         self.trade = trade
+        self.walletEvent = nil
+        self.walletEventSignature = nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        deviceId = try c.decode(String.self, forKey: .deviceId)
+        level = try c.decode(AlertLevel.self, forKey: .level)
+        title = try c.decode(String.self, forKey: .title)
+        message = try c.decode(String.self, forKey: .message)
+        createdAt = try c.decode(Int64.self, forKey: .createdAt)
+        signature = try c.decode(String.self, forKey: .signature)
+        trade = try c.decodeIfPresent(AlertTradeContext.self, forKey: .trade)
+        walletEvent = try? c.decode(String.self, forKey: .walletEvent)
+        walletEventSignature = try? c.decode(String.self, forKey: .walletEventSignature)
     }
 
     public var canonicalString: String {
@@ -84,6 +107,7 @@ public struct AlertHistoryItem: Codable, Identifiable, Equatable, Hashable, Send
     public var read: Bool
     public let localTest: Bool
     public let trade: AlertTradeContext?
+    public let walletEvent: WalletEvent?
 
     public init(
         id: String,
@@ -94,7 +118,8 @@ public struct AlertHistoryItem: Codable, Identifiable, Equatable, Hashable, Send
         receivedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         read: Bool = false,
         localTest: Bool = false,
-        trade: AlertTradeContext? = nil
+        trade: AlertTradeContext? = nil,
+        walletEvent: WalletEvent? = nil
     ) {
         self.id = id
         self.level = level
@@ -105,6 +130,7 @@ public struct AlertHistoryItem: Codable, Identifiable, Equatable, Hashable, Send
         self.read = read
         self.localTest = localTest
         self.trade = trade
+        self.walletEvent = walletEvent
     }
 }
 

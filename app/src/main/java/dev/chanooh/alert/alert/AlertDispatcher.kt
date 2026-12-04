@@ -24,6 +24,7 @@ class AlertDispatcher(private val context: Context) {
         val settings = SettingsRepository(context).settings.first()
         val secret = SecretStore(context).getDeviceHmacSecret()
         if (!AlertVerifier.verify(event, settings.deviceId, secret)) return DispatchResult.REJECTED
+        val summary = AlertVerifier.verifiedWalletEvent(event, secret)?.let(::walletEventSummary)
 
         val isFirstDelivery = deduplicator.tryReserve(event.id)
         if (!isFirstDelivery) {
@@ -43,7 +44,7 @@ class AlertDispatcher(private val context: Context) {
             return DispatchResult.DUPLICATE
         }
 
-        AlertHistoryStore.record(context, event)
+        AlertHistoryStore.record(context, event, summary)
         val silent = settings.isEffectivelySilent()
 
         try {
@@ -70,12 +71,12 @@ class AlertDispatcher(private val context: Context) {
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
                 AlertLevel.WARNING -> {
-                    showNotification(event, NotificationManager.IMPORTANCE_DEFAULT, vibrate = !silent)
+                    showNotification(event, NotificationManager.IMPORTANCE_DEFAULT, vibrate = !silent, summary = summary)
                     AckWorker.acknowledge(context, event.id)
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
                 AlertLevel.INFO -> {
-                    showNotification(event, NotificationManager.IMPORTANCE_LOW, vibrate = false)
+                    showNotification(event, NotificationManager.IMPORTANCE_LOW, vibrate = false, summary = summary)
                     AckWorker.acknowledge(context, event.id)
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
@@ -104,13 +105,13 @@ class AlertDispatcher(private val context: Context) {
         )
     }
 
-    private fun showNotification(event: AlertEvent, importance: Int, vibrate: Boolean) {
+    private fun showNotification(event: AlertEvent, importance: Int, vibrate: Boolean, summary: String? = null) {
         postStandardNotification(
             context = context,
             eventId = event.id,
             level = event.level,
             title = event.title,
-            message = event.message,
+            message = summary ?: event.message,
             importance = importance,
             vibrate = vibrate
         )

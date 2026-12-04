@@ -45,7 +45,8 @@ public final class HistoryStore {
             receivedAt: Int64(Date().timeIntervalSince1970 * 1000),
             read: false,
             localTest: localTest,
-            trade: event.trade
+            trade: event.trade,
+            walletEvent: localTest ? nil : event.verifiedWalletEvent
         )
         items.removeAll { $0.id == item.id }
         items.insert(item, at: 0)

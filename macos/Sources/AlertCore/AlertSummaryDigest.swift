@@ -202,6 +202,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
     public let myTokenBalance: String?
     public let reasonNote: String
     public let hasRawAtomicUnits: Bool
+    public private(set) var blockHeight: Int? = nil
+    public private(set) var blockHash: String? = nil
 
     public var tokenExplorerUrl: String {
         guard !tokenAddress.isEmpty, let prefix = chain?.explorerTokenPrefix, !prefix.isEmpty else { return "" }
@@ -234,7 +236,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
     }
 
     public var canEnrichOnChain: Bool {
-        guard let chain, chain.isEvm, let id = chainId, id > 0 else { return false }
+        guard let chain, let id = chainId, chain.isEvm || chain == .solana else { return false }
         return TradeManualInput.validHash(txHash, chainId: id)
     }
 
@@ -317,12 +319,14 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             inLeg: resolvedIn,
             walletTokenBalance: enrichment.walletTokenBalance ?? walletTokenBalance,
             myTokenBalance: enrichment.myTokenBalance ?? myTokenBalance,
-            reasonNote: reasonNote,
-            hasRawAtomicUnits: false
+            reasonNote: [reasonNote, enrichment.note ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
+            hasRawAtomicUnits: [resolvedOut, resolvedIn].compactMap { $0 }.contains { $0.symbol.contains("原子单位") },
+            blockHeight: blockHeight, blockHash: blockHash
         )
     }
 
     public static func parse(_ item: AlertHistoryItem, customChains: [CustomChainProfile]? = nil) -> AlertSummaryDigest {
+        if let event = item.walletEvent { return structured(event, customChains: customChains) }
         let intent = TradeNoticeIntent.resolve(item)
         let lines = item.message
             .components(separatedBy: .newlines)
@@ -556,6 +560,44 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             myTokenBalance: nil,
             reasonNote: reasonNote,
             hasRawAtomicUnits: hasRawAtomicUnits
+        )
+    }
+
+    private static func structured(_ event: WalletEvent, customChains: [CustomChainProfile]?) -> AlertSummaryDigest {
+        let id = event.family == "solana" ? TradeChain.solanaTradeId : event.chainId
+        let custom = customChains?.first { $0.chainId == id }
+        let chain = id.flatMap(TradeChain.from(chainId:)) ?? (custom == nil ? nil : .custom)
+        let kind: AlertActionBadgeKind
+        switch event.kind {
+        case "swap": kind = event.direction == "buy" ? .outerBuy : event.direction == "sell" ? .outerSell : .outerSwap
+        case "curve-buy": kind = .innerBuy
+        case "launch-buy": kind = .launchBuy
+        case "curve-candidate": kind = .curveCandidate
+        case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
+        case "ido-participation": kind = .ido
+        case "paid-contract-cluster": kind = .paidCluster
+        case "paid-contract", "relay-deposit": kind = .paidContract
+        case "nft-mint", "token-mint": kind = .mint
+        default: kind = .generic
+        }
+        let token = event.asset == "native" ? "" : (event.asset ?? "")
+        func primary(_ direction: String) -> WalletEvent.Flow? {
+            let legs = event.flows.filter { $0.direction == direction }
+            return legs.first { $0.asset == token } ?? legs.first
+        }
+        let outgoing = primary("out"), incoming = primary("in")
+        let explorer = chain?.explorerTxPrefix ?? ""
+        return AlertSummaryDigest(
+            isWalletMonitorAlert: true, actionKind: kind, isNftMint: event.kind == "nft-mint",
+            nftTokenId: event.tokenId ?? "", chain: chain, chainId: id, chainDisplayName: custom?.name ?? chain?.displayName ?? event.chain,
+            protocolLabel: event.protocol ?? "", groups: event.groups, payerWallet: event.wallet ?? "", targetContract: event.target ?? "",
+            methodSelector: event.selector ?? "", tokenAddress: token,
+            tokenSymbol: event.flows.first { $0.asset == token }?.symbol ?? knownQuoteSymbol(token, chainId: id) ?? "",
+            tokenName: "", txHash: event.txId, txExplorerUrl: explorer.isEmpty ? "" : explorer + event.txId,
+            destinationChain: event.destination ?? "", outLeg: outgoing?.display, inLeg: incoming?.display,
+            walletTokenBalance: nil, myTokenBalance: nil, reasonNote: event.reason ?? "",
+            hasRawAtomicUnits: [outgoing, incoming].compactMap { $0 }.contains { $0.decimals == nil },
+            blockHeight: event.blockHeight, blockHash: event.blockHash
         )
     }
 
