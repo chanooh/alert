@@ -17,8 +17,7 @@ public struct WalletEvent: Codable, Equatable, Hashable, Sendable {
             let digits = String(repeating: "0", count: max(0, decimals + 1 - atoms.count)) + atoms
             let p = digits.index(digits.endIndex, offsetBy: -decimals)
             let value = decimals == 0 ? digits : "\(digits[..<p]).\(digits[p...])"
-            let exact = value.contains(".") ? String(value.reversed().drop(while: { $0 == "0" }).reversed()) : value
-            return .init(amountText: exact.hasSuffix(".") ? String(exact.dropLast()) : exact, symbol: label, assetAddress: address)
+            return .init(amountText: AlertAmountFormatter.compactDecimal(value), symbol: label, assetAddress: address)
         }
     }
 

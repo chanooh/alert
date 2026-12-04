@@ -243,32 +243,44 @@ export class TradeRuntime {
   }
   async readTokenMeta(pool, chainId, address) {
     const key = `${chainId}:${address.toLowerCase()}`;
-    const cached = this.tokenMetaCache.get(key);
-    if (cached) return cached;
+    const cache = this.tokenMetaCache;
+    const cached = cache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.result;
+    cache.delete(key);
+    if (cache.size >= 256) cache.delete(cache.keys().next().value);
+    const entry = { expiresAt: Infinity, result: null };
+    entry.result = this.fetchTokenMeta(pool, address).then(meta => {
+      entry.expiresAt = Date.now() + (meta.decimals != null && meta.symbol && meta.name ? 600_000 : 20_000);
+      return meta;
+    }, error => {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw error;
+    });
+    cache.set(key, entry);
+    return entry.result;
+  }
+  async fetchTokenMeta(pool, address) {
+    const clean = value => value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 32);
     const decodeString = (fn, raw) => {
       try {
-        const value = String(erc20.decodeFunctionResult(fn, raw)[0] ?? '').replace(/\0/g, '').trim();
-        return value.slice(0, 32);
+        return clean(String(erc20.decodeFunctionResult(fn, raw)[0] ?? ''));
       } catch {
         if (typeof raw === 'string' && /^0x[0-9a-fA-F]{64}$/.test(raw)) {
-          return Buffer.from(raw.slice(2), 'hex').toString('utf8').replace(/\0/g, '').trim().slice(0, 32);
+          return clean(Buffer.from(raw.slice(2), 'hex').toString('utf8'));
         }
         return '';
       }
     };
     const [decRaw, symRaw, nameRaw] = await Promise.all([
-      this.readUint(pool, address, 'decimals', []).catch(() => 18n),
+      this.readUint(pool, address, 'decimals', []).catch(() => null),
       pool.call('eth_call', [{ to: address, data: erc20.encodeFunctionData('symbol', []) }, 'latest']).catch(() => null),
       pool.call('eth_call', [{ to: address, data: erc20.encodeFunctionData('name', []) }, 'latest']).catch(() => null)
     ]);
-    const meta = {
-      decimals: Number(decRaw),
+    return {
+      decimals: typeof decRaw === 'bigint' && decRaw >= 0n && decRaw <= 255n ? Number(decRaw) : null,
       symbol: symRaw ? decodeString('symbol', symRaw) : '',
       name: nameRaw ? decodeString('name', nameRaw) : ''
     };
-    if (this.tokenMetaCache.size > 256) this.tokenMetaCache.delete(this.tokenMetaCache.keys().next().value);
-    this.tokenMetaCache.set(key, meta);
-    return meta;
   }
   async txDigest({ chainId, txHash, wallet, token, rpcUrls, nativeDecimals: suppliedDecimals, blockHash, blockHeight } = {}) {
     const readOnly = Array.isArray(rpcUrls) && rpcUrls.length > 0;
@@ -330,15 +342,7 @@ export class TradeRuntime {
       targetToken = nonQuoteIn?.[0] ?? nonQuoteOut?.[0] ?? positives[0]?.[0] ?? negatives[0]?.[0] ?? '';
     }
     const assetsToFetch = [...new Set([targetToken, positives[0]?.[0], negatives[0]?.[0]].filter(Boolean))];
-    const metas = new Map(await Promise.all(assetsToFetch.map(async a => {
-      if(!readOnly) return [a,await this.readTokenMeta(pool,chainId,a)];
-      const [raw,symbol]=await Promise.all([
-        this.readUint(pool,a,'decimals',[]).catch(()=>null),
-        pool.call('eth_call',[{to:a,data:erc20.encodeFunctionData('symbol',[])},'latest']).then(
-          x=>String(erc20.decodeFunctionResult('symbol',x)[0]).replace(/[\x00-\x1f\x7f]/g,'').slice(0,24)).catch(()=>'')
-      ]);
-      return [a,{decimals:raw!==null&&raw>=0n&&raw<=255n?Number(raw):null,symbol}];
-    })));
+    const metas = new Map(await Promise.all(assetsToFetch.map(async a => [a, await this.readTokenMeta(pool, chainId, a)])));
     const targetMeta = targetToken ? metas.get(targetToken) : null;
     const formatLeg = (asset, raw, estimated = false) => {
       if (asset === 'native') return { amount: formatUnitsExact(raw, nativeDecimals), symbol: nativeSymbol, asset: '', estimated };

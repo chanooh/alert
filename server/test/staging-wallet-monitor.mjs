@@ -40,5 +40,10 @@ try {
   const alarm=seen.find(x=>x.id===scopedId);
   assert.equal(alarm.level,'warning');
   assert.equal(alarm.deviceId,'fixture-device');
+  const recovered=await post({health:'recovered',scope:'wallet-monitor'},scoped);
+  assert.equal(recovered.status,202);
+  const recoveredId=(await recovered.json()).id;
+  await until(()=>seen.some(x=>x.id===recoveredId));
+  assert.match(seen.find(x=>x.id===recoveredId).message,/故障期间未能送出告警，现已恢复/);
   console.log('Isolated HTTP + MQTT staging: legacy signature, wallet extension, and scoped health notification passed');
 } finally {await client.endAsync(true);}

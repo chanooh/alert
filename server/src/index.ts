@@ -37,7 +37,7 @@ const healthMessages: Record<string, string> = {
   rpc: "对应链的 RPC 持续无法读取，请检查节点状态。",
   backlog: "通知队列积压，请检查 Alert API 或下游。",
   mqtt: "Alert 的 MQTT 连接中断，请检查消息服务。",
-  recovered: "WalletMonitor 或 Alert 已恢复；故障详情保存在服务器日志。",
+  recovered: "故障期间未能送出告警，现已恢复。详情可查服务器日志。",
 };
 
 const store = new AlertStore(new URL("../data/alerts.json", import.meta.url).pathname);

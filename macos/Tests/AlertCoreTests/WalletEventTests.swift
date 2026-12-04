@@ -3,6 +3,16 @@ import XCTest
 @testable import AlertCore
 
 final class WalletEventTests: XCTestCase {
+    func testCompactFlowDisplayPreservesSignedAmountAndUnknownPrecision() {
+        let amount = WalletEvent.Flow(direction: "out", asset: "native", atoms: "3498291234567891", symbol: "BNB", decimals: 18)
+        let large = WalletEvent.Flow(direction: "in", asset: "native", atoms: "12829500123456789", symbol: "TKN", decimals: 9)
+        let unknown = WalletEvent.Flow(direction: "in", asset: "native", atoms: "9007199254740993", symbol: nil, decimals: nil)
+        XCTAssertEqual(amount.display.displayText, "0.0035 BNB")
+        XCTAssertEqual(amount.atoms, "3498291234567891")
+        XCTAssertEqual(large.display.displayText, "12.83M TKN")
+        XCTAssertEqual(unknown.display.displayText, "9007199254740993 原子单位")
+    }
+
     func testServerFixtureAndTamperedExtension() throws {
         let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
         let wire = try Data(contentsOf: root.appendingPathComponent("protocol-fixtures/wallet-event-v1.json"))

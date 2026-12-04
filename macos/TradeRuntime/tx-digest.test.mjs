@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {id} from 'ethers';
+import {AbiCoder,encodeBytes32String,id} from 'ethers';
 import bs58 from 'bs58';
 import {TradeRuntime} from './runtime.mjs';
 import {SolanaRuntime,MAINNET_GENESIS} from './solana-runtime.mjs';
@@ -29,6 +29,34 @@ test('EVM digest reads without a vault, verifies the receipt anchor and does not
   assert.equal(result.outLeg.amount,'80');
   assert.equal(result.outLeg.estimated,false);
   await assert.rejects(r.txDigest({...opts,blockHash:hash('1')}),{code:'SOURCE_MISMATCH'});
+});
+
+test('read-only digests share in-flight and cached token metadata across trades, including legacy bytes32 symbols',async()=>{
+  const token=addr('c'),wallet=addr('a'),target=addr('b'),blockHash=hash('d');
+  const methods={decimals:0,symbol:0,name:0};
+  const signatures=Object.fromEntries(Object.keys(methods).map(method=>[id(method+'()').slice(0,10),method]));
+  const coder=AbiCoder.defaultAbiCoder();
+  const pool={call:async(method,params)=>{
+    if(method==='eth_getTransactionByHash') return {hash:params[0],blockHash,from:wallet,to:target,value:'0x0',input:'0x'};
+    if(method==='eth_getTransactionReceipt') return {transactionHash:params[0],blockHash,blockNumber:'0x20',logs:[],status:'0x1'};
+    if(method==='eth_call') {
+      const fn=signatures[params[0].data];
+      if(fn) methods[fn]++;
+      if(fn==='symbol') return encodeBytes32String('LEGACY');
+      if(fn==='name') return coder.encode(['string'],['Synthetic token name']);
+      return coder.encode(['uint256'],[6]);
+    }
+    throw Error(method);
+  }};
+  const r=new TradeRuntime({loadSigner:()=>assert.fail('unexpected signer load'),createReadPool:()=>pool});
+  const options={chainId:56,token,wallet,blockHash,blockHeight:32,rpcUrls:['https://unit.example']};
+  const [first,second]=await Promise.all(['e','f'].map(x=>r.txDigest({...options,txHash:hash(x)})));
+  assert.equal(first.tokenSymbol,'LEGACY');
+  assert.equal(second.tokenName,'Synthetic token name');
+  assert.equal((await r.txDigest({...options,txHash:hash('1')})).tokenName,'Synthetic token name');
+  assert.deepEqual(methods,{decimals:1,symbol:1,name:1});
+  await r.txDigest({...options,chainId:8453,txHash:hash('2')});
+  assert.deepEqual(methods,{decimals:2,symbol:2,name:2});
 });
 
 test('Solana digest rotates past an unrelated network; signature and large SPL amounts remain exact',async()=>{
