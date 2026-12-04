@@ -33,18 +33,28 @@ class MainnetConnection extends Connection {
   constructor(url) {
     super(url,{commitment:'confirmed',disableRetryOnRateLimit:true,fetch:(input,init)=>fetch(input,{...init,signal:AbortSignal.timeout(8000)})});
   }
-  // web3.js v1's parsed response validator only recognizes legacy and v0.
-  async getSourceTransaction(txHash) {
+  async digestRpc(method, params, timeout = 8000) {
     const id=randomUUID();
     const response=await fetch(this.rpcEndpoint,{method:'POST',headers:{'content-type':'application/json'},
-      signal:AbortSignal.timeout(8000),body:JSON.stringify({jsonrpc:'2.0',id,method:'getTransaction',
-        params:[txHash,{commitment:'confirmed',encoding:'jsonParsed',maxSupportedTransactionVersion:1}]})});
+      signal:AbortSignal.timeout(timeout),body:JSON.stringify({jsonrpc:'2.0',id,method,params})});
     if(!response.ok)throw Error('Source RPC unavailable');
     const body=await response.json();
     if(body.jsonrpc!=='2.0'||body.id!==id||body.error||!Object.hasOwn(body,'result'))throw Error('Invalid source RPC response');
-    if(body.result&&(body.result.transaction?.signatures?.[0]!==txHash||!Array.isArray(body.result.transaction?.message?.instructions)))
-      throw Error('Invalid source transaction identity');
     return body.result;
+  }
+  // web3.js v1's parsed response validator only recognizes legacy and v0.
+  async getSourceTransaction(txHash) {
+    const result=await this.digestRpc('getTransaction',[txHash,{commitment:'confirmed',encoding:'jsonParsed',maxSupportedTransactionVersion:1}]);
+    if(result&&(result.transaction?.signatures?.[0]!==txHash||!Array.isArray(result.transaction?.message?.instructions)))
+      throw Error('Invalid source transaction identity');
+    return result;
+  }
+  async confirmsFinalizedSignature(signature, slot) {
+    try {
+      const result=await this.digestRpc('getSignatureStatuses',[[signature],{searchTransactionHistory:true}],1200);
+      const status=result?.value?.[0];
+      return status?.slot===slot&&status.confirmationStatus==='finalized';
+    } catch {return false;}
   }
 }
 const connectionFor = url => new MainnetConnection(url);
@@ -148,7 +158,8 @@ export class SolanaRuntime {
         if(!await entry.verify)continue;
         const tx=await entry.rpc.getSourceTransaction(txHash);
         if(tx?.transaction?.signatures?.[0]!==txHash||!tx.meta||blockHeight!=null&&tx.slot!==blockHeight) continue;
-        return digestSolanaTransaction(tx,{txHash,wallet,token});
+        const finalized=await entry.rpc.confirmsFinalizedSignature?.(txHash,tx.slot);
+        return {...digestSolanaTransaction(tx,{txHash,wallet,token}),blockHeight:tx.slot,finalized:finalized===true};
       } catch { /* A missing receipt or unavailable provider may be available on the next RPC. */ }
     }
     throw fail('SOURCE_NOT_FOUND','Solana transaction unavailable or slot changed');

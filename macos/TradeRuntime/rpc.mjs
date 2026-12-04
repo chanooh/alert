@@ -42,6 +42,18 @@ export class RpcPool {
     try {return await this.direct(url,'debug_traceTransaction',[txHash,{tracer:'callTracer',timeout:'800ms'}],1200);}
     catch {return null;}
   }
+  async confirmsFinalizedBlock(number, hash) {
+    const url = this.urls[this.next];
+    if (!this.verified.has(url) || !/^0x[\da-f]+$/i.test(number ?? '') || !/^0x[\da-f]{64}$/i.test(hash ?? '')) return false;
+    try {
+      const tip = await this.direct(url, 'eth_getBlockByNumber', ['finalized', false], 900);
+      if (!/^0x[\da-f]+$/i.test(tip?.number ?? '') || BigInt(tip.number) < BigInt(number)) return false;
+      const block = BigInt(tip.number) === BigInt(number) ? tip :
+        await this.direct(url, 'eth_getBlockByNumber', [number, false], 900);
+      return /^0x[\da-f]+$/i.test(block?.number ?? '') && BigInt(block.number) === BigInt(number)
+        && block.hash?.toLowerCase() === hash.toLowerCase();
+    } catch { return false; }
+  }
   // Never submit signed bytes to a second endpoint after an ambiguous response.
   async broadcast(raw) {
     for (let i = 0; i < this.urls.length; i++) {

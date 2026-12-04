@@ -90,11 +90,12 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
     }
 }
 
-public struct AlertFlowLeg: Equatable, Sendable {
+public struct AlertFlowLeg: Codable, Equatable, Sendable {
     public let amountText: String
     public let symbol: String
     public let assetAddress: String
     public let isEstimated: Bool
+    public let rawAmount: String?
 
     public var displayText: String {
         let amt = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,16 +104,17 @@ public struct AlertFlowLeg: Equatable, Sendable {
         return sym.isEmpty ? amt : "\(amt) \(sym)"
     }
 
-    public init(amountText: String, symbol: String, assetAddress: String = "", isEstimated: Bool = false) {
+    public init(amountText: String, symbol: String, assetAddress: String = "", isEstimated: Bool = false, rawAmount: String? = nil) {
         self.amountText = amountText
         self.symbol = symbol
         self.assetAddress = assetAddress
         self.isEstimated = isEstimated
+        self.rawAmount = rawAmount
     }
 }
 
 /// Optional on-chain enrichment (populated by TradeRuntime `txDigest` or future WalletMonitor structured payload).
-public struct AlertTxEnrichment: Equatable, Sendable {
+public struct AlertTxEnrichment: Codable, Equatable, Sendable {
     public let chainId: Int
     public let txHash: String
     public let tokenAddress: String
@@ -126,6 +128,9 @@ public struct AlertTxEnrichment: Equatable, Sendable {
     public let walletTokenBalance: String?
     public let myTokenBalance: String?
     public let note: String?
+    public let blockHeight: Int?
+    public let blockHash: String?
+    public let isFinalized: Bool
 
     public init(
         chainId: Int,
@@ -140,7 +145,10 @@ public struct AlertTxEnrichment: Equatable, Sendable {
         inLeg: AlertFlowLeg? = nil,
         walletTokenBalance: String? = nil,
         myTokenBalance: String? = nil,
-        note: String? = nil
+        note: String? = nil,
+        blockHeight: Int? = nil,
+        blockHash: String? = nil,
+        isFinalized: Bool = false
     ) {
         self.chainId = chainId
         self.txHash = txHash
@@ -155,6 +163,19 @@ public struct AlertTxEnrichment: Equatable, Sendable {
         self.walletTokenBalance = walletTokenBalance
         self.myTokenBalance = myTokenBalance
         self.note = note
+        self.blockHeight = blockHeight
+        self.blockHash = blockHash
+        self.isFinalized = isFinalized
+    }
+
+    public func historicalSummary(showCachedStatus: Bool = false) -> AlertTxEnrichment {
+        let notes = [note, showCachedStatus && !isFinalized ? "上次解析，链上状态待核对" : nil].compactMap { $0 }
+        return AlertTxEnrichment(
+            chainId: chainId, txHash: txHash, tokenAddress: tokenAddress, tokenSymbol: tokenSymbol, tokenName: tokenName,
+            walletAddress: walletAddress, targetContract: targetContract, methodSelector: methodSelector,
+            outLeg: outLeg, inLeg: inLeg, note: notes.isEmpty ? nil : notes.joined(separator: " · "),
+            blockHeight: blockHeight, blockHash: blockHash, isFinalized: isFinalized
+        )
     }
 }
 

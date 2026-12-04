@@ -4,8 +4,21 @@ import {AbiCoder,encodeBytes32String,id} from 'ethers';
 import bs58 from 'bs58';
 import {TradeRuntime} from './runtime.mjs';
 import {SolanaRuntime,MAINNET_GENESIS} from './solana-runtime.mjs';
+import {RpcPool} from './rpc.mjs';
 
 const addr=x=>'0x'+x.repeat(40), hash=x=>'0x'+x.repeat(64), topic=x=>'0x'+x.slice(2).padStart(64,'0');
+test('finality requires the matching canonical block and finalized head',async()=>{
+  const pool=new RpcPool(56,['https://unit.example']);
+  pool.verified.add('https://unit.example');
+  pool.direct=async(_url,_method,[tag])=>tag==='finalized'
+    ?{number:'0x20',hash:hash('a')}
+    :{number:'0x10',hash:hash('b')};
+  assert.equal(await pool.confirmsFinalizedBlock('0x10',hash('b')),true);
+  assert.equal(await pool.confirmsFinalizedBlock('0x10',hash('c')),false);
+  assert.equal(await pool.confirmsFinalizedBlock('0x21',hash('a')),false);
+  pool.direct=async()=>{throw Error('unsupported')};
+  assert.equal(await pool.confirmsFinalizedBlock('0x10',hash('b')),false);
+});
 test('EVM digest reads without a vault, verifies the receipt anchor and does not guess token precision',async()=>{
   const wallet=addr('a'),target=addr('b'),token=addr('c'),blockHash=hash('d'),txHash=hash('e');
   const tx={hash:txHash,blockHash,from:wallet,to:target,value:'0x64',input:'0x12345678'};

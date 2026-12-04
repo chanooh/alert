@@ -67,7 +67,7 @@ private struct TradeAnalysisWork {
 @MainActor
 final class AppState: ObservableObject {
     @Published var config: AppConfig
-    @Published var history: [AlertHistoryItem]
+    @Published var history: [AlertHistoryItem] { didSet { invalidateInboxViews() } }
     @Published var mqttStatus: MqttRuntimeStatus = MqttRuntimeStatus()
     @Published var activeWorkspace: MainWorkspaceTab = .alerts
     @Published var tradeDeskSeed: TradeDeskSeed?
@@ -79,8 +79,8 @@ final class AppState: ObservableObject {
     private var txEnrichmentTimes: [String: Date] = [:]
     private var walletRefreshAttempt: Date?
     private var queuedPortfolioSync = false
-    @Published var selectedFilter: InboxFilter = .all
-    @Published var searchQuery: String = ""
+    @Published var selectedFilter: InboxFilter = .all { didSet { invalidateInboxViews() } }
+    @Published var searchQuery: String = "" { didSet { invalidateInboxViews() } }
     @Published var selectedAlertId: String?
     @Published var selectionMode: Bool = false
     @Published var selectedIds: Set<String> = []
@@ -98,6 +98,7 @@ final class AppState: ObservableObject {
     private let configRepo: ConfigRepository
     private let keychain: KeychainStore
     private let historyStore: HistoryStore
+    private let txEnrichmentStore: TxEnrichmentStore
     private let notificationManager: NotificationManager
     private let tradeEngine: TradeEngine
     private var receiver: NativeMqttReceiver!
@@ -105,16 +106,20 @@ final class AppState: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
     private var tradeAnalysisCache: [String: (TradeAnalysisInput, TradeAnalysisSnapshot)] = [:]
     private var tradeAnalysisWork: [String: TradeAnalysisWork] = [:]
+    private var filteredInboxCache: [AlertHistoryItem]?
+    private var foldedInboxCache: [InboxDisplayEntry]?
 
     init(
         configRepo: ConfigRepository = ConfigRepository(),
         keychain: KeychainStore = KeychainStore(),
         historyStore: HistoryStore = HistoryStore(fileUrl: AppStoragePaths.historyFileUrl),
+        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl),
         tradeEngine: TradeEngine = LiveTradeEngine()
     ) {
         self.configRepo = configRepo
         self.keychain = keychain
         self.historyStore = historyStore
+        self.txEnrichmentStore = txEnrichmentStore
         self.notificationManager = NotificationManager()
         self.tradeEngine = tradeEngine
         self.config = configRepo.load()
@@ -195,11 +200,22 @@ final class AppState: ObservableObject {
     }
 
     var filteredHistory: [AlertHistoryItem] {
-        AlertTextParser.filterHistory(history, filter: selectedFilter, query: searchQuery)
+        if let filteredInboxCache { return filteredInboxCache }
+        let result = AlertTextParser.filterHistory(history, filter: selectedFilter, query: searchQuery)
+        filteredInboxCache = result
+        return result
     }
 
     var foldedFilteredHistory: [InboxDisplayEntry] {
-        AlertSummaryDigest.foldInboxItems(filteredHistory)
+        if let foldedInboxCache { return foldedInboxCache }
+        let result = AlertSummaryDigest.foldInboxItems(filteredHistory)
+        foldedInboxCache = result
+        return result
+    }
+
+    private func invalidateInboxViews() {
+        filteredInboxCache = nil
+        foldedInboxCache = nil
     }
 
     func foldedSiblings(for item: AlertHistoryItem) -> [AlertHistoryItem] {
@@ -389,25 +405,44 @@ final class AppState: ObservableObject {
     private func enrichmentKey(for digest: AlertSummaryDigest, chainId: Int) -> String {
         let normalize: (String) -> String = { TradeChain.normalizedIdentifier($0, chainId: chainId) }
         return [String(chainId), normalize(digest.txHash), normalize(digest.payerWallet),
-                normalize(digest.tokenAddress), String(digest.blockHeight ?? -1), digest.blockHash ?? ""].joined(separator: ":")
+                normalize(digest.tokenAddress), String(digest.blockHeight ?? -1), normalize(digest.blockHash ?? ""),
+                String(config.trade.customChain(id: chainId)?.nativeDecimals ?? -1)].joined(separator: ":")
     }
 
     func enrichment(for digest: AlertSummaryDigest) -> AlertTxEnrichment? {
         guard let chainId = digest.chainId, !digest.txHash.isEmpty else { return nil }
         let key = enrichmentKey(for: digest, chainId: chainId)
-        guard let date = txEnrichmentTimes[key], Date().timeIntervalSince(date) < 300 else { return nil }
-        return txEnrichments[key]
+        guard let date = txEnrichmentTimes[key], let result = txEnrichments[key] else { return nil }
+        return Date().timeIntervalSince(date) < 300 ? result : result.historicalSummary(showCachedStatus: true)
+    }
+
+    private func cacheEnrichment(_ result: AlertTxEnrichment, key: String, date: Date) {
+        if txEnrichmentTimes[key] == nil, txEnrichmentTimes.count >= 128,
+           let oldest = txEnrichmentTimes.min(by: { $0.value < $1.value })?.key {
+            txEnrichmentTimes.removeValue(forKey: oldest)
+            txEnrichments.removeValue(forKey: oldest)
+        }
+        txEnrichmentTimes[key] = date
+        txEnrichments[key] = result
+    }
+
+    private func shouldRefreshDigest(_ key: String) -> Bool {
+        guard let result = txEnrichments[key], let date = txEnrichmentTimes[key] else { return true }
+        return !result.isFinalized && Date().timeIntervalSince(date) >= 300
     }
 
     func loadTxEnrichmentIfNeeded(for digest: AlertSummaryDigest, force: Bool = false, prefetch: Bool = false) async {
         guard digest.canEnrichOnChain, let chainId = digest.chainId else { return }
         let key = enrichmentKey(for: digest, chainId: chainId)
-        if !force, enrichment(for: digest) != nil { return }
+        if txEnrichments[key] == nil, let saved = txEnrichmentStore.entry(for: key) {
+            cacheEnrichment(saved.summary, key: key, date: saved.savedAt)
+        }
+        if !force, !shouldRefreshDigest(key) { return }
         if prefetch && txEnrichmentInFlight.count >= 2 { return }
         guard !txEnrichmentInFlight.contains(key) else { return }
         while txEnrichmentInFlight.count >= 2 {
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-            if enrichment(for: digest) != nil && !force { return }
+            if !force, !shouldRefreshDigest(key) { return }
             if txEnrichmentInFlight.contains(key) { return }
         }
         guard !Task.isCancelled else { return }
@@ -423,14 +458,9 @@ final class AppState: ObservableObject {
             blockHash: digest.blockHash,
             settings: settings
         ) {
-            guard !Task.isCancelled else { return }
-            if txEnrichmentTimes[key] == nil, txEnrichmentTimes.count >= 128,
-               let oldest = txEnrichmentTimes.min(by: { $0.value < $1.value })?.key {
-                txEnrichmentTimes.removeValue(forKey: oldest)
-                txEnrichments.removeValue(forKey: oldest)
-            }
-            txEnrichmentTimes[key] = Date()
-            txEnrichments[key] = result
+            let savedAt = Date()
+            txEnrichmentStore.save(result, for: key, at: savedAt)
+            cacheEnrichment(result, key: key, date: savedAt)
         }
     }
 

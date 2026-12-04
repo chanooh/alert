@@ -126,8 +126,8 @@ struct DetailView: View {
             showRawDetails = false
             showFoldedMints = false
             let d = baseDigest
-            guard d.canEnrichOnChain, appState.enrichment(for: d) == nil else { return }
-            isEnriching = true
+            guard d.canEnrichOnChain else { return }
+            isEnriching = appState.enrichment(for: d) == nil
             await appState.loadTxEnrichmentIfNeeded(for: d)
             isEnriching = false
         }

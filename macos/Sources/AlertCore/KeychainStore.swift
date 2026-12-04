@@ -18,6 +18,10 @@ public enum AppStoragePaths {
         appSupportDirectory.appendingPathComponent("history.json")
     }
 
+    public static var txEnrichmentFileUrl: URL {
+        appSupportDirectory.appendingPathComponent("tx-enrichment.sqlite3")
+    }
+
     public static var secretsFileUrl: URL {
         appSupportDirectory.appendingPathComponent("secrets.enc.json")
     }

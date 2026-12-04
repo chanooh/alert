@@ -306,6 +306,7 @@ export class TradeRuntime {
       (blockHeight!=null&&(!/^0x[\da-f]+$/i.test(receipt.blockNumber??'')||BigInt(receipt.blockNumber)!==BigInt(blockHeight)))||
       !Array.isArray(receipt.logs)))
       throw new RuntimeError('SOURCE_MISMATCH','Transaction identity or block changed');
+    const finality = readOnly ? Promise.resolve(pool.confirmsFinalizedBlock?.(receipt.blockNumber, receipt.blockHash)).catch(() => false) : null;
     const actor = wallet && /^0x[0-9a-fA-F]{40}$/.test(wallet) ? getAddress(wallet).toLowerCase() : (tx.from ? getAddress(tx.from).toLowerCase() : '');
     const target = tx.to ? getAddress(tx.to).toLowerCase() : '';
     const selector = typeof tx.input === 'string' && tx.input.length >= 10 ? tx.input.slice(0, 10).toLowerCase() : '';
@@ -380,6 +381,10 @@ export class TradeRuntime {
     return {
       chainId,
       txHash: txHash.toLowerCase(),
+      blockHeight: /^0x[\da-f]+$/i.test(receipt.blockNumber ?? '') && Number.isSafeInteger(Number(receipt.blockNumber))
+        ? Number(receipt.blockNumber) : undefined,
+      blockHash: receipt.blockHash,
+      finalized: await finality === true,
       wallet: actor,
       target,
       selector,

@@ -487,14 +487,17 @@ public actor LiveTradeEngine: TradeEngine {
                     amountText: dict["atomic"] as? Bool == true ? rawAmount : AlertAmountFormatter.compactDecimal(rawAmount),
                     symbol: dict["symbol"] as? String ?? "",
                     assetAddress: dict["asset"] as? String ?? "",
-                    isEstimated: dict["estimated"] as? Bool == true
+                    isEstimated: dict["estimated"] as? Bool == true,
+                    rawAmount: rawAmount
                 )
             }
             let wBal = (row["walletTokenBalance"] as? String).map { AlertAmountFormatter.compactDecimal($0) }
             let mBal = (row["myTokenBalance"] as? String).map { AlertAmountFormatter.compactDecimal($0) }
+            guard let sourceHash = row["txHash"] as? String,
+                  TradeChain.normalizedIdentifier(sourceHash, chainId: chainId) == TradeChain.normalizedIdentifier(txHash, chainId: chainId) else { return nil }
             return AlertTxEnrichment(
                 chainId: chainId,
-                txHash: row["txHash"] as? String ?? txHash,
+                txHash: sourceHash,
                 tokenAddress: row["token"] as? String ?? token,
                 tokenSymbol: row["tokenSymbol"] as? String ?? "",
                 tokenName: row["tokenName"] as? String ?? "",
@@ -505,7 +508,10 @@ public actor LiveTradeEngine: TradeEngine {
                 inLeg: parseLeg(row["inLeg"]),
                 walletTokenBalance: wBal,
                 myTokenBalance: mBal,
-                note: (row["note"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                note: (row["note"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                blockHeight: row["blockHeight"] as? Int,
+                blockHash: row["blockHash"] as? String,
+                isFinalized: row["finalized"] as? Bool == true
             )
         } catch {
             return nil
