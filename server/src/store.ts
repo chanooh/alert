@@ -12,6 +12,7 @@ export type AlertRecord = SignedAlert & {
 export class AlertStore {
   private records = new Map<string, AlertRecord>();
   private writeChain: Promise<void> = Promise.resolve();
+  private pendingWrites = new Set<string>();
 
   constructor(private readonly filePath: string) {}
 
@@ -46,8 +47,16 @@ export class AlertStore {
       lastSentAt: null,
       ackedAt: null,
     };
+    this.pendingWrites.add(record.id);
     this.records.set(record.id, record);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      this.records.delete(record.id);
+      throw error;
+    } finally {
+      this.pendingWrites.delete(record.id);
+    }
     return record;
   }
 
@@ -71,7 +80,7 @@ export class AlertStore {
   pendingForRetry(now: number): AlertRecord[] {
     const retryAfter = [0, 30_000, 60_000, 120_000, 300_000];
     return [...this.records.values()].filter((record) => {
-      if (record.status !== "pending") return false;
+      if (record.status !== "pending" || this.pendingWrites.has(record.id)) return false;
       if (now - record.createdAt > 24 * 60 * 60_000) return false;
       const delay = retryAfter[Math.min(record.attempts, retryAfter.length - 1)];
       return record.lastSentAt === null || now - record.lastSentAt >= delay;
@@ -81,7 +90,7 @@ export class AlertStore {
   private persist(): Promise<void> {
     const snapshot = JSON.stringify(this.list(), null, 2);
     const tempPath = `${this.filePath}.tmp`;
-    this.writeChain = this.writeChain.then(async () => {
+    this.writeChain = this.writeChain.catch(() => {}).then(async () => {
       await writeFile(tempPath, snapshot, { encoding: "utf8", mode: 0o600 });
       await rename(tempPath, this.filePath);
     });

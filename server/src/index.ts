@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import express from "express";
 import { AlertMqttPublisher } from "./mqtt.js";
 import {
@@ -10,6 +11,7 @@ import {
   verifyAcknowledgement,
 } from "./security.js";
 import { AlertStore } from "./store.js";
+import { parseWalletEvent } from "./wallet-event.js";
 
 const required = (name: string): string => {
   const value = process.env[name]?.trim();
@@ -23,6 +25,20 @@ const defaultDeviceId = required("DEVICE_ID");
 const deviceApiToken = required("DEVICE_API_TOKEN");
 const hmacSecret = required("DEVICE_HMAC_SECRET");
 const mqttUrl = required("MQTT_URL");
+const healthTokenFile = process.env.WM_WATCHDOG_TOKEN_FILE;
+const healthToken = healthTokenFile ? readFileSync(healthTokenFile, "utf8").trim() : undefined;
+if (healthTokenFile && !/^[0-9a-f]{64}$/.test(healthToken ?? "")) throw new Error("invalid WalletMonitor watchdog credential");
+const healthMessages: Record<string, string> = {
+  locked: "主机重启后监听器等待解锁，请在 Mac 上解锁。",
+  down: "WalletMonitor 未运行，请检查 systemd 和容器日志。",
+  stale: "监听状态未刷新，请检查对应链的扫描进程。",
+  lag: "RPC 或本地扫描落后于可见区块，请检查对应链。",
+  proxy: "服务器本地代理端口不可用，请检查代理进程。",
+  rpc: "对应链的 RPC 持续无法读取，请检查节点状态。",
+  backlog: "通知队列积压，请检查 Alert API 或下游。",
+  mqtt: "Alert 的 MQTT 连接中断，请检查消息服务。",
+  recovered: "WalletMonitor 或 Alert 已恢复；故障详情保存在服务器日志。",
+};
 
 const store = new AlertStore(new URL("../data/alerts.json", import.meta.url).pathname);
 await store.init();
@@ -54,6 +70,37 @@ app.disable("x-powered-by");
 app.use(express.json({ limit: "32kb" }));
 
 const levels = new Set(["info", "warning", "urgent", "critical"] as const);
+const publishing = new Set<string>();
+const retryDelayUntil = new Map<string, number>();
+const priority = { critical: 0, urgent: 1, warning: 2, info: 3 };
+function flushDeliveries(): void {
+  if (!publisher.isConnected() || publishing.size >= 4) return;
+  const now = Date.now();
+  for (const [id, retryAt] of retryDelayUntil) if (retryAt <= now) retryDelayUntil.delete(id);
+  const ready = store.pendingForRetry(now)
+    .filter(record => !publishing.has(record.id) && !retryDelayUntil.has(record.id))
+    .sort((a, b) => priority[a.level] - priority[b.level] || a.createdAt - b.createdAt);
+  for (const record of ready.slice(0, 4 - publishing.size)) {
+    publishing.add(record.id);
+    void (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          publisher.publish(record),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("publish timeout")), 5000); }),
+        ]);
+        await store.markSent(record.id, Date.now());
+      } catch {
+        retryDelayUntil.set(record.id, Date.now() + 10_000);
+        console.error("MQTT publish deferred", record.id);
+      } finally {
+        clearTimeout(timer);
+        publishing.delete(record.id);
+        setImmediate(flushDeliveries);
+      }
+    })();
+  }
+}
 
 app.get("/health", (_req, res) => {
   res.json({
@@ -64,15 +111,24 @@ app.get("/health", (_req, res) => {
 });
 
 app.post("/api/alerts", async (req, res) => {
-  if (!secureEqual(req.header("x-api-key"), adminApiKey)) {
+  const address = req.socket.remoteAddress;
+  const isHealth = !!healthToken && (address === "127.0.0.1" || address === "::ffff:127.0.0.1")
+    && secureEqual(req.header("x-wm-watchdog-key"), healthToken);
+  if (!isHealth && !secureEqual(req.header("x-api-key"), adminApiKey)) {
     res.status(401).json({ error: "unauthorized" });
     return;
   }
 
-  const level = String(req.body?.level || "").toLowerCase();
-  const title = String(req.body?.title || "").trim();
-  const message = String(req.body?.message || "").trim();
-  const deviceId = String(req.body?.deviceId || defaultDeviceId).trim();
+  const reason = req.body?.health, scope = req.body?.scope;
+  if (isHealth && (typeof reason !== "string" || !Object.hasOwn(healthMessages, reason) ||
+      typeof scope !== "string" || !/^[a-z][a-z0-9-]{0,29}$/.test(scope))) {
+    res.status(400).json({ error: "invalid health finding" });
+    return;
+  }
+  const level = isHealth ? "warning" : String(req.body?.level || "").toLowerCase();
+  const title = isHealth ? "WalletMonitor · 运行状态" : String(req.body?.title || "").trim();
+  const message = isHealth ? `${scope}: ${healthMessages[reason]}` : String(req.body?.message || "").trim();
+  const deviceId = isHealth ? defaultDeviceId : String(req.body?.deviceId || defaultDeviceId).trim();
 
   if (!levels.has(level as SignedAlert["level"]) || !title || !message || !deviceId) {
     res.status(400).json({ error: "level, title, message and deviceId are required" });
@@ -82,9 +138,17 @@ app.post("/api/alerts", async (req, res) => {
     res.status(400).json({ error: "payload too large" });
     return;
   }
-  let trade;
-  try { trade = parseTradeContext(req.body?.trade); }
-  catch { res.status(400).json({ error: "invalid trade context" }); return; }
+  let trade, walletEvent;
+  try {
+    trade = isHealth ? undefined : parseTradeContext(req.body?.trade);
+    walletEvent = isHealth ? undefined : parseWalletEvent(req.body?.walletEvent);
+    if (trade && walletEvent) {
+      const event = req.body.walletEvent;
+      if (event.family !== "evm" || event.chainId !== trade.chainId || event.txId !== trade.txHash || event.wallet !== trade.wallet)
+        throw new Error("inconsistent event");
+    }
+  }
+  catch { res.status(400).json({ error: "invalid alert context" }); return; }
 
   const unsigned = {
     id: randomUUID(),
@@ -94,18 +158,12 @@ app.post("/api/alerts", async (req, res) => {
     message,
     createdAt: Date.now(),
     ...(trade ? { trade } : {}),
+    ...(walletEvent ? { walletEvent } : {}),
   };
   const alert = signAlert(unsigned, hmacSecret);
   await store.add(alert);
-
-  try {
-    await publisher.publish(alert);
-    await store.markSent(alert.id, Date.now());
-    res.status(202).json({ id: alert.id, status: "pending" });
-  } catch (error) {
-    console.error("initial MQTT publish failed", error);
-    res.status(202).json({ id: alert.id, status: "queued" });
-  }
+  res.status(202).json({ id: alert.id, status: "queued" });
+  setImmediate(flushDeliveries);
 });
 
 app.post("/api/alerts/:id/ack", async (req, res) => {
@@ -130,17 +188,7 @@ app.post("/api/alerts/:id/ack", async (req, res) => {
   res.json({ id: acknowledged!.id, status: acknowledged!.status, ackedAt: acknowledged!.ackedAt });
 });
 
-setInterval(async () => {
-  const now = Date.now();
-  for (const record of store.pendingForRetry(now)) {
-    try {
-      await publisher.publish(record);
-      await store.markSent(record.id, Date.now());
-    } catch (error) {
-      console.error(`retry publish failed for ${record.id}`, error);
-    }
-  }
-}, 10_000).unref();
+setInterval(flushDeliveries, 10_000).unref();
 
 app.listen(port, "0.0.0.0", () => {
   console.log(`alert server listening on :${port}`);

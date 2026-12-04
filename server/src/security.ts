@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { signWalletEvent } from "./wallet-event.js";
 
 export type SignedAlert = {
   id: string;
@@ -8,6 +9,8 @@ export type SignedAlert = {
   message: string;
   createdAt: number;
   trade?: TradeContext;
+  walletEvent?: string;
+  walletEventSignature?: string;
   signature: string;
 };
 
@@ -62,7 +65,9 @@ export function signAlert(
   const signature = createHmac("sha256", secret)
     .update(canonicalAlert(alert), "utf8")
     .digest("hex");
-  return { ...alert, signature };
+  return { ...alert, signature, ...(alert.walletEvent ? {
+    walletEventSignature: signWalletEvent(alert.walletEvent, signature, secret),
+  } : {}) };
 }
 
 export function canonicalAcknowledgement(
