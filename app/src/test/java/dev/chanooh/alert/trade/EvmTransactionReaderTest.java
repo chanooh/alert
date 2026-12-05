@@ -13,6 +13,7 @@ public class EvmTransactionReaderTest {
     private static final String OWNER = "0x" + "22".repeat(20);
     private EvmRpcClient client(String returnedHash, String chain) throws Exception {
         return new EvmRpcClient(new URL("https://rpc.example"), (url, body, safe) -> {
+            try {
             JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
             String method = req.getString("method");
             Object result = method.equals("eth_chainId") ? chain : method.equals("eth_getTransactionByHash") ?
@@ -20,6 +21,7 @@ public class EvmTransactionReaderTest {
                 new JSONObject().put("transactionHash", HASH).put("status", "0x1").put("logs", new JSONArray());
             JSONObject response = new JSONObject().put("jsonrpc", "2.0").put("id", req.getLong("id")).put("result", result);
             return new TradeHttpClient.Response(200, response.toString().getBytes(StandardCharsets.UTF_8), "test");
+            } catch (org.json.JSONException e) { throw new IOException(e); }
         });
     }
 

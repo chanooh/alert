@@ -11,12 +11,19 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Network transport for explicit trade requests, separate from notification traffic. */
 public final class TradeHttpClient {
     private static final int MAX_RESPONSE = 4 * 1024 * 1024;
     private static final int[] PORTS = {10808, 2080};
     private final Connector connector;
+    private final Map<String, Preferred> preferred = new ConcurrentHashMap<>();
+    private static final class Preferred {
+        final String route;
+        final long expires;
+        Preferred(String route) { this.route = route; this.expires = System.nanoTime() + 30_000_000_000L; }
+    }
 
     public interface Connector {
         HttpURLConnection open(URL url, Proxy proxy) throws IOException;
@@ -59,6 +66,16 @@ public final class TradeHttpClient {
             String query = upstream.getQuery() == null ? "" : "?" + upstream.getQuery();
             routes.add(new Route(new URL(base + "/v1/relay/" + relayTarget + query), Proxy.NO_PROXY, "relay", true));
         }
+        String destination = upstream.getHost() + ":" + upstream.getPort() + ":" + relayTarget;
+        Preferred prior = preferred.get(destination);
+        if (prior != null && prior.expires - System.nanoTime() > 0) {
+            for (int i = 0; i < routes.size(); i++) {
+                if (routes.get(i).label.equals(prior.route)) {
+                    routes.add(0, routes.remove(i));
+                    break;
+                }
+            }
+        }
         IOException last = null;
         for (Route route : routes) {
             try {
@@ -67,8 +84,12 @@ public final class TradeHttpClient {
                     last = new IOException("Trade route unavailable: HTTP " + response.status);
                     continue;
                 }
+                if (response.status >= 200 && response.status < 300 && preferred.size() < 128) {
+                    preferred.put(destination, new Preferred(route.label));
+                }
                 return response;
             } catch (IOException ex) {
+                if (prior != null && route.label.equals(prior.route)) preferred.remove(destination, prior);
                 last = new IOException("Trade route connection failed");
                 if (!replaySafe) throw new IOException("Request outcome uncertain; no automatic retry");
             }
@@ -84,7 +105,9 @@ public final class TradeHttpClient {
             conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod(method);
             if (route.relay) conn.setRequestProperty("Authorization", "Bearer " + token);
-            else for (Map.Entry<String, String> entry : headers.entrySet()) conn.setRequestProperty(entry.getKey(), entry.getValue());
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                if (!route.relay || relayHeader(entry.getKey())) conn.setRequestProperty(entry.getKey(), entry.getValue());
+            }
             if ("POST".equals(method)) {
                 conn.setDoOutput(true);
                 byte[] bytes = body == null ? new byte[0] : body;
@@ -95,6 +118,10 @@ public final class TradeHttpClient {
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             return new Response(status, stream == null ? new byte[0] : readLimited(stream), route.label);
         } finally { conn.disconnect(); }
+    }
+
+    private static boolean relayHeader(String name) {
+        return name.matches("(?i)^(x-client-id|x-api-key|ok-access-(key|sign|timestamp|passphrase))$");
     }
 
     private static byte[] readLimited(InputStream stream) throws IOException {

@@ -13,7 +13,7 @@ public class EvmTransactionDigestTest {
     private static final String HASH = "0x" + "44".repeat(32);
     private static final String TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     private static String topic(String addr) { return "0x" + "0".repeat(24) + addr.substring(2); }
-    private static JSONObject transfer(String from, String to, long amount) {
+    private static JSONObject transfer(String from, String to, long amount) throws org.json.JSONException {
         return new JSONObject().put("address", TOKEN).put("topics", new JSONArray().put(TRANSFER).put(topic(from)).put(topic(to))).put("data", String.format("0x%064x", amount));
     }
 

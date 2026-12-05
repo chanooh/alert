@@ -19,7 +19,12 @@ public final class EvmRpcClient {
 
     public static final class RpcException extends IOException {
         public final int code;
-        RpcException(int code, String message) { super(message); this.code = code; }
+        final boolean alreadyKnown;
+        RpcException(int code, boolean alreadyKnown) {
+            super("RPC 拒绝请求（" + code + "）");
+            this.code = code;
+            this.alreadyKnown = alreadyKnown;
+        }
     }
 
     public enum BroadcastState { ACCEPTED, ALREADY_KNOWN, UNKNOWN }
@@ -50,15 +55,14 @@ public final class EvmRpcClient {
     }
 
     public BroadcastState broadcastSigned(String rawTransaction, String expectedHash) throws IOException {
-        if (rawTransaction == null || !rawTransaction.matches("0x(?:[0-9a-fA-F]{2})+") || expectedHash == null || !expectedHash.matches("0x[0-9a-fA-F]{64}")) throw new IllegalArgumentException("Invalid signed transaction");
+        if (!hexBytes(rawTransaction, 1, 131072) || expectedHash == null || !expectedHash.matches("0x[0-9a-fA-F]{64}")) throw new IllegalArgumentException("Invalid signed transaction");
         try {
-            Object result = request("eth_sendRawTransaction", new JSONArray().put(rawTransaction), true);
+            Object result = request("eth_sendRawTransaction", new JSONArray().put(rawTransaction), false);
             if (!(result instanceof String) || !expectedHash.equalsIgnoreCase((String) result)) throw new IOException("RPC returned an unexpected transaction hash");
             return BroadcastState.ACCEPTED;
         } catch (RpcException error) {
-            String message = error.getMessage().toLowerCase(Locale.ROOT);
-            if (message.contains("already known") || message.contains("known transaction")) return BroadcastState.ALREADY_KNOWN;
-            throw error;
+            if (error.alreadyKnown) return BroadcastState.ALREADY_KNOWN;
+            return BroadcastState.UNKNOWN;
         } catch (IOException error) {
             return BroadcastState.UNKNOWN;
         }
@@ -75,7 +79,9 @@ public final class EvmRpcClient {
             if (json.has("error")) {
                 JSONObject error = json.getJSONObject("error");
                 String message = error.optString("message", "RPC error");
-                throw new RpcException(error.optInt("code", 0), message.substring(0, Math.min(message.length(), 200)));
+                String lower = message.toLowerCase(Locale.ROOT);
+                throw new RpcException(error.optInt("code", 0), lower.matches(".*\\b(?:already known|already imported)\\b.*") ||
+                    lower.equals("known transaction"));
             }
             if (!json.has("result")) throw new IOException("RPC result missing");
             Object result = json.get("result");
@@ -84,7 +90,17 @@ public final class EvmRpcClient {
     }
 
     public static BigInteger quantity(String value) throws IOException {
-        if (value == null || !value.matches("0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)")) throw new IOException("Invalid RPC quantity");
+        if (value == null || value.length() > 66 || !value.matches("0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)")) throw new IOException("Invalid RPC quantity");
         return new BigInteger(value.substring(2), 16);
+    }
+
+    static boolean hexBytes(String value, int min, int max) {
+        if (value == null || !value.startsWith("0x") || ((value.length() - 2) & 1) != 0 ||
+                (value.length() - 2) / 2 < min || (value.length() - 2) / 2 > max) return false;
+        for (int i = 2; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')) return false;
+        }
+        return true;
     }
 }

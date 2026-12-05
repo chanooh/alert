@@ -1,5 +1,7 @@
 package dev.chanooh.alert.ui
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,21 +41,10 @@ fun WalletVaultImportSection(onFeedback: (String) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val chooseEnvelope = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? -> if (uri != null) envelopeUri = uri }
     val chooseUnlock = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? -> if (uri != null) unlockUri = uri }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("WalletVault", style = MaterialTheme.typography.titleMedium)
-        Text(if (configured) "EVM 钱包已加密保存；交易功能尚未接入" else "wallets.enc.json / .unlock.key", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = { chooseEnvelope.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f), enabled = !busy) {
-                Text(if (envelopeUri == null) "选择钱包文件" else "钱包文件已选")
-            }
-            OutlinedButton(onClick = { chooseUnlock.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f), enabled = !busy) {
-                Text(if (unlockUri == null) "选择解锁文件" else "解锁文件已选")
-            }
-        }
-        Button(onClick = {
-            val envelope = envelopeUri ?: return@Button
-            val unlock = unlockUri ?: return@Button
+    val authenticate = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val envelope = envelopeUri
+        val unlock = unlockUri
+        if (result.resultCode == Activity.RESULT_OK && envelope != null && unlock != null) {
             busy = true
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
@@ -72,8 +63,27 @@ fun WalletVaultImportSection(onFeedback: (String) -> Unit) {
                     envelopeUri = null
                     unlockUri = null
                     onFeedback("钱包已加密保存")
-                } else onFeedback("导入失败，请检查 WalletVault 文件是否匹配")
+                } else onFeedback("导入失败，请核对文件和手机锁屏认证")
             }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("WalletVault", style = MaterialTheme.typography.titleMedium)
+        Text(if (configured) "EVM 钱包已加密保存" else "wallets.enc.json / .unlock.key", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { chooseEnvelope.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f), enabled = !busy) {
+                Text(if (envelopeUri == null) "选择钱包文件" else "钱包文件已选")
+            }
+            OutlinedButton(onClick = { chooseUnlock.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f), enabled = !busy) {
+                Text(if (unlockUri == null) "选择解锁文件" else "解锁文件已选")
+            }
+        }
+        Button(onClick = {
+            val keyguard = context.getSystemService(KeyguardManager::class.java)
+            @Suppress("DEPRECATION")
+            val auth = keyguard.createConfirmDeviceCredentialIntent("保存交易钱包", null)
+            if (auth == null) onFeedback("请先设置手机锁屏密码") else authenticate.launch(auth)
         }, enabled = !busy && envelopeUri != null && unlockUri != null, modifier = Modifier.fillMaxWidth()) {
             Text(if (busy) "正在导入" else if (configured) "替换已保存的钱包" else "导入钱包")
         }

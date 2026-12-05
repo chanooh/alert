@@ -1,6 +1,7 @@
 package dev.chanooh.alert.trade
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -15,6 +16,7 @@ class AndroidTradeVault(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keystore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private var sessionKey: ByteArray? = null
+    private var sessionIV: String? = null
 
     @Synchronized fun isConfigured(): Boolean = prefs.contains("iv") && prefs.contains("ciphertext")
 
@@ -30,12 +32,13 @@ class AndroidTradeVault(context: Context) {
                 .putString("ciphertext", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 .commit()) { "Could not save wallet" }
             sessionKey?.fill(0)
-            sessionKey = privateKey.copyOf()
+            sessionKey = null
+            sessionIV = null
         } finally { privateKey.fill(0) }
     }
 
     @Synchronized fun unlock() {
-        if (sessionKey != null) return
+        if (isUnlocked()) return
         val iv = prefs.getString("iv", null) ?: error("Wallet not configured")
         val ciphertext = prefs.getString("ciphertext", null) ?: error("Wallet not configured")
         val deviceKey = keystore.getKey(ALIAS, null) as? SecretKey ?: error("Wallet device key unavailable")
@@ -48,33 +51,47 @@ class AndroidTradeVault(context: Context) {
             error("Invalid stored wallet")
         }
         sessionKey = clear
+        sessionIV = iv
     }
 
     @Synchronized fun <T> withUnlockedKey(action: (ByteArray) -> T): T {
-        val copy = (sessionKey ?: error("Wallet is locked")).copyOf()
+        check(isUnlocked()) { "钱包已锁定或已被替换，请重新解锁" }
+        val copy = checkNotNull(sessionKey).copyOf()
         try { return action(copy) } finally { copy.fill(0) }
+    }
+
+    @Synchronized fun isUnlocked(): Boolean {
+        if (sessionKey != null && sessionIV != prefs.getString("iv", null)) lock()
+        return sessionKey != null
     }
 
     @Synchronized fun lock() {
         sessionKey?.fill(0)
         sessionKey = null
+        sessionIV = null
     }
 
     private fun getOrCreateDeviceKey(): SecretKey {
         (keystore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        check(!isConfigured()) { "Wallet device key unavailable" }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            val builder = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build())
+                .setUserAuthenticationRequired(true)
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setUserAuthenticationParameters(60, KeyProperties.AUTH_DEVICE_CREDENTIAL)
+            } else {
+                @Suppress("DEPRECATION")
+                builder.setUserAuthenticationValidityDurationSeconds(60)
+            }
+            init(builder.build())
             generateKey()
         }
     }
 
     private companion object {
         const val PREFS = "alert_trade_wallet_v1"
-        const val ALIAS = "alert-trade-wallet-v1"
+        const val ALIAS = "alert-trade-wallet-device-auth-v2"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         val AAD = "alert-trade-wallet-v1".toByteArray(Charsets.UTF_8)
     }

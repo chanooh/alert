@@ -22,6 +22,10 @@ class SecretStore(context: Context) {
 
     fun setMqttPassword(value: String) = put("mqtt_password", value)
     fun getMqttPassword(): String = get("mqtt_password")
+    fun setTradeRelayToken(value: String) = put("trade_relay_token", value)
+    fun getTradeRelayToken(): String = get("trade_relay_token")
+    fun setTradingApiSecret(name: String, value: String) = put("trade_api_$name", value)
+    fun getTradingApiSecret(name: String): String = get("trade_api_$name")
 
     private fun put(name: String, value: String) {
         if (value.isBlank()) {

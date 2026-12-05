@@ -10,6 +10,7 @@ val hasReleaseSigning = listOf(
     releaseKeyAlias,
     releaseKeyPassword
 ).all { !it.isNullOrBlank() }
+val signatureAssetsDir = layout.buildDirectory.dir("generated/trade-abi-assets")
 
 plugins {
     id("com.android.application")
@@ -49,12 +50,20 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging.resources.merges += setOf("META-INF/DISCLAIMER", "META-INF/LICENSE", "META-INF/NOTICE", "META-INF/DEPENDENCIES")
     sourceSets.getByName("test").resources.srcDir("../protocol-fixtures")
+    sourceSets.getByName("main").assets.srcDir(signatureAssetsDir)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+val copyTradeSignatures by tasks.registering(Copy::class) {
+    from("../macos/TradeRuntime/signature-catalog.generated.json")
+    into(signatureAssetsDir)
+}
+tasks.named("preBuild") { dependsOn(copyTradeSignatures) }
 
 kotlin {
     compilerOptions {
@@ -76,6 +85,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.work:work-runtime-ktx:2.11.2")
     implementation("com.hivemq:hivemq-mqtt-client-shaded:1.3.17")
+    implementation("org.web3j:crypto:4.12.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

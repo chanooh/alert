@@ -17,13 +17,13 @@ public final class EvmTransactionReader {
 
     public EvmTransactionDigest read(String hash, String wallet) throws IOException {
         if (hash == null || !hash.matches("(?i)0x[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid transaction hash");
-        if (wallet == null || !wallet.matches("(?i)0x[0-9a-f]{40}")) throw new IllegalArgumentException("Invalid wallet address");
+        if (wallet != null && !wallet.matches("(?i)0x[0-9a-f]{40}")) throw new IllegalArgumentException("Invalid wallet address");
         rpc.verifyChain(chainId);
         Object txValue = rpc.call("eth_getTransactionByHash", new JSONArray().put(hash));
         Object receiptValue = rpc.call("eth_getTransactionReceipt", new JSONArray().put(hash));
         if (!(txValue instanceof JSONObject) || !(receiptValue instanceof JSONObject)) throw new IOException("Transaction or receipt not available");
         JSONObject tx = (JSONObject) txValue;
         if (!hash.equalsIgnoreCase(tx.optString("hash", ""))) throw new IOException("RPC returned a different transaction");
-        return EvmTransactionDigest.parse(tx, (JSONObject) receiptValue, wallet);
+        return EvmTransactionDigest.parse(tx, (JSONObject) receiptValue, wallet == null ? tx.optString("from", "") : wallet);
     }
 }

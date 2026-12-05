@@ -16,16 +16,18 @@ import java.util.Map;
 public final class EvmTransactionDigest {
     private static final String TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     public final String wallet;
+    public final String sender;
     public final String target;
     public final String selector;
+    public final String calldata;
     public final boolean success;
     public final BigInteger nativeValue;
     public final Map<String, BigInteger> tokenFlows;
     public final List<String> nftContracts;
 
-    private EvmTransactionDigest(String wallet, String target, String selector, boolean success,
+    private EvmTransactionDigest(String wallet, String sender, String target, String selector, String calldata, boolean success,
                                  BigInteger nativeValue, Map<String, BigInteger> tokenFlows, List<String> nftContracts) {
-        this.wallet = wallet; this.target = target; this.selector = selector; this.success = success;
+        this.wallet = wallet; this.sender = sender; this.target = target; this.selector = selector; this.calldata = calldata; this.success = success;
         this.nativeValue = nativeValue;
         this.tokenFlows = Collections.unmodifiableMap(new LinkedHashMap<>(tokenFlows));
         this.nftContracts = Collections.unmodifiableList(new ArrayList<>(nftContracts));
@@ -40,7 +42,7 @@ public final class EvmTransactionDigest {
             String from = address(tx.optString("from", ""));
             String to = address(tx.optString("to", ""));
             String input = tx.optString("input", "0x");
-            if (!input.matches("(?i)0x(?:[0-9a-f]{2})*")) throw new IOException("Invalid calldata");
+            if (!EvmRpcClient.hexBytes(input, 0, 131072)) throw new IOException("Invalid calldata");
             String selector = input.length() >= 10 ? input.substring(0, 10).toLowerCase(Locale.ROOT) : "";
             BigInteger value = EvmRpcClient.quantity(tx.optString("value", "0x0"));
             Object statusValue = receipt.opt("status");
@@ -72,7 +74,7 @@ public final class EvmTransactionDigest {
                 if (delta.signum() != 0) flows.put(token, flows.getOrDefault(token, BigInteger.ZERO).add(delta));
             }
             flows.entrySet().removeIf(e -> e.getValue().signum() == 0);
-            return new EvmTransactionDigest(owner, to, selector, success, nativeFlow, flows, nfts);
+            return new EvmTransactionDigest(owner, from, to, selector, input, success, nativeFlow, flows, nfts);
         } catch (JSONException e) { throw new IOException("Invalid transaction receipt"); }
     }
 
