@@ -57,6 +57,34 @@ class TradeRoutesTest {
         assertEquals(token, decodedAddress(args, 7))
     }
 
+    @Test fun v3BuildsNativeBuyAndSellWithRefundAndUnwrap() {
+        val v3Router = "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45"
+        val v3Factory = "0x1f98431c8ad98523631ae4a59f267346ea31f984"
+        val v3Wrapped = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+        val quoter = "0x61ffe014ba17989e743c5f6cb21bf9697530b21e"
+        val mock = rpc { method, args ->
+            assertEquals("eth_call", method)
+            val tx = args.getJSONObject(0)
+            val target = tx.getString("to")
+            val selector = tx.getString("data").take(10)
+            when {
+                target == v3Router && selector == call("factory()").take(10) -> "0x" + addr(v3Factory)
+                target == v3Router && selector == call("WETH9()").take(10) -> "0x" + addr(v3Wrapped)
+                target == quoter -> "0x" + uint(3000)
+                else -> "0x"
+            }
+        }
+        val routes = TradeRoutes(mock, 1)
+        val buy = routes.swap(Market(token, "Outer", NATIVE, source = RouteSource.NATIVE), wallet, true, amount, 1000)
+        assertEquals(v3Router, buy.target)
+        assertEquals(amount, buy.value)
+        assertEquals(BigInteger.valueOf(2700), buy.minimum)
+        assertTrue(buy.data.contains(call("refundETH()").drop(2)))
+        val sell = routes.swap(Market(token, "Outer", NATIVE, source = RouteSource.NATIVE), wallet, false, amount, 1000)
+        assertEquals(BigInteger.ZERO, sell.value)
+        assertTrue(sell.data.contains(call("unwrapWETH9(uint256,address)", uint(2700), addr(wallet)).drop(2)))
+    }
+
     @Test fun catalogBindsWalletAndAmountButRejectsAmbiguousPayment() {
         val signature = "buy(address,uint256,uint256,address)"
         val aliases = JSONArray(listOf(listOf("token"), listOf("amountIn"), listOf("minOut"), listOf("recipient")))
