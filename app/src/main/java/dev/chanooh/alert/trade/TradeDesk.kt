@@ -21,14 +21,20 @@ internal data class TradeInput(val chain: Long?, val tx: String, val token: Stri
     companion object {
         fun alert(item: AlertHistoryItem): TradeInput? {
             item.trade?.let { if (it.chainId > 0) return TradeInput(it.chainId, it.txHash, it.token, it.wallet) else return null }
-            val entities = AlertTextParser.extractEntities(item.message)
-            val hash = entities.firstOrNull { it.kind == ExtractedEntityKind.EVM_TX }?.value.orEmpty()
+            return fromMessage(item.message)
+        }
+        fun fromMessage(message: String): TradeInput? {
+            val entities = AlertTextParser.extractEntities(message)
+            val hash = entities.filter { it.kind == ExtractedEntityKind.EVM_TX }.map { it.value.lowercase() }.distinct().singleOrNull().orEmpty()
             val ca = Regex("(?im)^(?:CA|Token CA|资产|代币合约)\\s*[:：]?\\s*(0x[0-9a-f]{40})\\b")
-                .find(item.message)?.groupValues?.get(1).orEmpty()
+                .find(message)?.groupValues?.get(1).orEmpty()
             if (hash.isEmpty() && ca.isEmpty()) return null
-            val chain = mapOf("bscscan.com" to 56L, "basescan.org" to 8453L, "etherscan.io" to 1L,
-                "arbiscan.io" to 42161L, "hyperevmscan.io" to 999L, "snowscan.xyz" to 43114L).entries
-                .firstOrNull { it.key in item.message.lowercase() }?.value
+            val explorers = mapOf("bscscan.com" to 56L, "basescan.org" to 8453L, "etherscan.io" to 1L,
+                "arbiscan.io" to 42161L, "hyperevmscan.io" to 999L, "snowscan.xyz" to 43114L)
+            val chain = entities.filter { it.kind == ExtractedEntityKind.URL }.mapNotNull { entity ->
+                val host = runCatching { java.net.URI(entity.value).host?.lowercase()?.removePrefix("www.") }.getOrNull()
+                explorers[host]
+            }.distinct().singleOrNull()
             return TradeInput(chain, hash, ca, "")
         }
     }
@@ -92,7 +98,7 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         val rpc = reader(profile)
         rpc.verify(profile.id)
         val digest = input.tx.takeIf(String::isNotBlank)?.let { hash ->
-            TradePrefetch.read(profile, hash, input.owner) ?: EvmTransactionReader(rpc.rpc, profile.id).read(hash, input.owner.ifBlank { null })
+            TradePrefetch.resolve(getApplication(), profile, hash, input.owner, rpc)
         }
         val token = input.token.takeIf(String::isNotBlank)?.let(EvmAbi::address) ?: digest?.let { row ->
             row.tokenFlows.filterValues { it.signum() > 0 }.keys.singleOrNull()

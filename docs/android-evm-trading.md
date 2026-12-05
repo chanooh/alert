@@ -27,6 +27,11 @@ are independent of trading, and notifications never sign or send orders.
   Approval, when needed, is simulated and confirmed before the swap. A swap
   that does not simulate successfully is not signed. The default slippage is
   100%; this is not price protection. Lower the slippage when appropriate.
+- Recent eligible structured notices and ordinary notices with an unambiguous
+  explorer chain and transaction hash are pre-read without a signing key.
+  Successful mined transaction/receipt snapshots are kept on the device. When
+  restored from disk, the RPC chain and block hash are checked before reuse;
+  mismatched snapshots are discarded and network errors do not delete them.
 - Orders are stored locally and are not synced to the Mac. After an ambiguous
   send the app checks the original hash and may resend only the identical
   signed bytes. The Orders tab can refresh status, resend the original, or
@@ -34,15 +39,19 @@ are independent of trading, and notifications never sign or send orders.
 
 ## Coverage
 
-- Verified route families: Four.meme V1/V2, Flap, RH.fun and ASCII ENV adapters
+- Implemented route families: Four.meme V1/V2, Flap, RH.fun and ASCII ENV adapters
   for buys and supported sells, and OpenFour buys. Historical ABI inference
-  supports unambiguous static, native-funded buy calls. Unsupported shapes do
-  not acquire trading capability from a notification alone.
+  supports eligible static native/ERC-20 funded buy calls and an empty-permit
+  `swapExactInput` tuple; not every ABI shape can be rebuilt. ERC-20 input
+  requires a single identifiable payment flow. Unknown inferred contracts
+  remain subject to simulation before signing.
 - Outer routes: native Uniswap/PancakeSwap V2/V3 and Aerodrome where deployed,
   KyberSwap and OKX on supported chains. Adding an EVM chain does not guarantee
   the existence of a supported DEX or a route for every asset.
-- Holdings: chain-native balance, supported OKX/Blockscout token inventory,
+- Holdings: chain-native balance, supported OKX/Ankr/Blockscout token inventory,
   plus chain checks for assets from local orders and manually tracked tokens.
+  Ankr requires a Multichain API key in the phone's API settings. To use it via
+  the HTTPS relay, the server also needs a configured `ankr` target.
   Missing index coverage or unpriced assets are not represented as zero.
   Solana is not included.
 

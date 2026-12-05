@@ -15,6 +15,7 @@ import dev.chanooh.alert.security.SecretStore
 import dev.chanooh.alert.settings.AppSettings
 import dev.chanooh.alert.settings.SettingsRepository
 import dev.chanooh.alert.trade.TradePrefetch
+import dev.chanooh.alert.trade.TradeInput
 import kotlinx.coroutines.flow.first
 
 class AlertDispatcher(private val context: Context) {
@@ -86,7 +87,9 @@ class AlertDispatcher(private val context: Context) {
             deduplicator.forget(event.id)
             throw error
         }
-        event.trade?.let { runCatching { TradePrefetch.enqueue(context, it, event.createdAt) } }
+        val input = event.trade?.let { TradeInput(it.chainId, it.txHash, it.token, it.wallet) }
+            ?: TradeInput.fromMessage(event.message)
+        input?.let { runCatching { TradePrefetch.enqueue(context, it, event.createdAt) } }
         return DispatchResult.PROCESSED
     }
 

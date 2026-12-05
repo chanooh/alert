@@ -16,6 +16,19 @@ public final class EvmTransactionReader {
     }
 
     public EvmTransactionDigest read(String hash, String wallet) throws IOException {
+        return readSnapshot(hash, wallet).digest;
+    }
+
+    public static final class Snapshot {
+        public final JSONObject transaction;
+        public final JSONObject receipt;
+        public final EvmTransactionDigest digest;
+        Snapshot(JSONObject transaction, JSONObject receipt, EvmTransactionDigest digest) {
+            this.transaction = transaction; this.receipt = receipt; this.digest = digest;
+        }
+    }
+
+    public Snapshot readSnapshot(String hash, String wallet) throws IOException {
         if (hash == null || !hash.matches("(?i)0x[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid transaction hash");
         if (wallet != null && !wallet.matches("(?i)0x[0-9a-f]{40}")) throw new IllegalArgumentException("Invalid wallet address");
         rpc.verifyChain(chainId);
@@ -24,6 +37,8 @@ public final class EvmTransactionReader {
         if (!(txValue instanceof JSONObject) || !(receiptValue instanceof JSONObject)) throw new IOException("Transaction or receipt not available");
         JSONObject tx = (JSONObject) txValue;
         if (!hash.equalsIgnoreCase(tx.optString("hash", ""))) throw new IOException("RPC returned a different transaction");
-        return EvmTransactionDigest.parse(tx, (JSONObject) receiptValue, wallet == null ? tx.optString("from", "") : wallet);
+        JSONObject receipt = (JSONObject) receiptValue;
+        EvmTransactionDigest digest = EvmTransactionDigest.parse(tx, receipt, wallet == null ? tx.optString("from", "") : wallet);
+        return new Snapshot(tx, receipt, digest);
     }
 }
