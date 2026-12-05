@@ -105,7 +105,7 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
                 ?: if (row.tokenFlows.values.none { it.signum() > 0 }) row.tokenFlows.filterValues { it.signum() < 0 }.keys.singleOrNull() else null
         }
         val inner = token?.let { TradeRoutes(rpc, profile.id).inner(it, digest) ?: digest?.let { row ->
-            runCatching { catalog.infer(it, row) }.getOrNull()
+            runCatching { catalog.infer(it, row) }.getOrNull() ?: StaticBuyInference.discover(it, row, rpc)
         } }
         val flows = digest?.tokenFlows?.entries?.take(8)?.map { (addr, units) ->
             val flow = if (units.signum() > 0) "收到" else "支出"

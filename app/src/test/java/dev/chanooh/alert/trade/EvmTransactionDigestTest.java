@@ -36,4 +36,12 @@ public class EvmTransactionDigestTest {
         assertEquals(BigInteger.ZERO, result.nativeValue);
         assertTrue(result.tokenFlows.isEmpty());
     }
+
+    @Test public void rejectsReceiptFromDifferentBlock() throws Exception {
+        JSONObject tx = new JSONObject().put("hash", HASH).put("from", OWNER).put("to", OTHER).put("value", "0x0")
+            .put("blockHash", "0x" + "55".repeat(32)).put("blockNumber", "0x1");
+        JSONObject receipt = new JSONObject().put("transactionHash", HASH).put("status", "0x1").put("logs", new JSONArray())
+            .put("blockHash", "0x" + "66".repeat(32)).put("blockNumber", "0x1");
+        assertThrows(java.io.IOException.class, () -> EvmTransactionDigest.parse(tx, receipt, OWNER));
+    }
 }

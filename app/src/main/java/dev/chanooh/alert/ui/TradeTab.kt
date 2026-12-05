@@ -201,7 +201,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = buy, enabled = !state.busy, onClick = { buy = true; amount = ""; priceQuote = null }, label = { Text("买入") })
-                            FilterChip(selected = !buy, enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple")),
+                            FilterChip(selected = !buy, enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple", "static-words")),
                                 onClick = { buy = false; amount = ""; priceQuote = null }, label = { Text("卖出") })
                         }
                         val payAsset = if (inner) found.inner?.payment else payment.lowercase().ifBlank { NATIVE }

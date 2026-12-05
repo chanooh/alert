@@ -184,6 +184,14 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
                         plan(call(requireNotNull(inner.signature), uint(32), addr(input), token, uint(inferredAmount),
                             uint(0), uint(160), uint(0)))
                     }
+                    "static-words" -> {
+                        require(buy) { "多笔交易参数推断暂不支持卖出" }
+                        val words = inner.roles.map {
+                            when (it) { "token" -> token; "wallet" -> addr(wallet); "amount" -> uint(amount); "min" -> uint(0); else -> error("参数角色无效") }
+                        }
+                        require(words.size == 4 && inner.signature?.matches(Regex("0x[0-9a-f]{8}")) == true)
+                        plan(inner.signature + words.joinToString(""))
+                    }
                     else -> error("不支持的内盘")
                 }
             }

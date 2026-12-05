@@ -44,7 +44,7 @@ public final class EvmRpcClient {
     }
 
     public Object call(String method, JSONArray params) throws IOException {
-        if (!method.matches("eth_(chainId|blockNumber|getBalance|getCode|getTransactionCount|getTransactionByHash|getTransactionReceipt|call|estimateGas|gasPrice|maxPriorityFeePerGas|feeHistory|getBlockByNumber)")) throw new IllegalArgumentException("Unsupported read method");
+        if (!method.matches("eth_(chainId|blockNumber|getBalance|getCode|getStorageAt|getTransactionCount|getTransactionByHash|getTransactionReceipt|call|estimateGas|gasPrice|maxPriorityFeePerGas|feeHistory|getBlockByNumber)")) throw new IllegalArgumentException("Unsupported read method");
         return request(method, params, true);
     }
 

@@ -42,7 +42,9 @@ are independent of trading, and notifications never sign or send orders.
 - Implemented route families: Four.meme V1/V2, Flap, RH.fun and ASCII ENV adapters
   for buys and supported sells, and OpenFour buys. Historical ABI inference
   supports eligible static native/ERC-20 funded buy calls and an empty-permit
-  `swapExactInput` tuple; not every ABI shape can be rebuilt. ERC-20 input
+  `swapExactInput` tuple; a four-word unknown selector can also be inferred
+  from independently corroborating nearby transactions and runtime code.
+  Not every ABI shape can be rebuilt. ERC-20 input
   requires a single identifiable payment flow. Unknown inferred contracts
   remain subject to simulation before signing.
 - Outer routes: native Uniswap/PancakeSwap V2/V3 and Aerodrome where deployed,

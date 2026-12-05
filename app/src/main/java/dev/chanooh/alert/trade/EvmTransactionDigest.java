@@ -16,6 +16,7 @@ import java.util.Map;
 public final class EvmTransactionDigest {
     private static final String TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     public final String wallet;
+    public final String transactionHash;
     public final String sender;
     public final String target;
     public final String selector;
@@ -23,13 +24,18 @@ public final class EvmTransactionDigest {
     public final boolean success;
     public final BigInteger nativeValue;
     public final Map<String, BigInteger> tokenFlows;
+    public final Map<String, BigInteger> directPayments;
+    public final String blockNumber;
     public final List<String> nftContracts;
 
-    private EvmTransactionDigest(String wallet, String sender, String target, String selector, String calldata, boolean success,
-                                 BigInteger nativeValue, Map<String, BigInteger> tokenFlows, List<String> nftContracts) {
-        this.wallet = wallet; this.sender = sender; this.target = target; this.selector = selector; this.calldata = calldata; this.success = success;
+    private EvmTransactionDigest(String wallet, String transactionHash, String sender, String target, String selector, String calldata, boolean success,
+                                 BigInteger nativeValue, Map<String, BigInteger> tokenFlows, Map<String, BigInteger> directPayments,
+                                 String blockNumber, List<String> nftContracts) {
+        this.wallet = wallet; this.transactionHash = transactionHash; this.sender = sender; this.target = target; this.selector = selector; this.calldata = calldata; this.success = success;
         this.nativeValue = nativeValue;
         this.tokenFlows = Collections.unmodifiableMap(new LinkedHashMap<>(tokenFlows));
+        this.directPayments = Collections.unmodifiableMap(new LinkedHashMap<>(directPayments));
+        this.blockNumber = blockNumber;
         this.nftContracts = Collections.unmodifiableList(new ArrayList<>(nftContracts));
     }
 
@@ -39,6 +45,10 @@ public final class EvmTransactionDigest {
         try {
             String hash = tx.optString("hash", ""), receiptHash = receipt.optString("transactionHash", "");
             if (!hash.matches("(?i)0x[0-9a-f]{64}") || !hash.equalsIgnoreCase(receiptHash)) throw new IOException("Transaction and receipt mismatch");
+            String txBlock = tx.optString("blockHash", ""), receiptBlock = receipt.optString("blockHash", "");
+            if (!txBlock.isEmpty() && !receiptBlock.isEmpty() && !txBlock.equalsIgnoreCase(receiptBlock)) throw new IOException("Transaction and receipt block mismatch");
+            String txHeight = tx.optString("blockNumber", ""), receiptHeight = receipt.optString("blockNumber", "");
+            if (!txHeight.isEmpty() && !receiptHeight.isEmpty() && !txHeight.equalsIgnoreCase(receiptHeight)) throw new IOException("Transaction and receipt height mismatch");
             String from = address(tx.optString("from", ""));
             String to = address(tx.optString("to", ""));
             String input = tx.optString("input", "0x");
@@ -52,6 +62,7 @@ public final class EvmTransactionDigest {
             boolean success = BigInteger.ONE.equals(status);
             BigInteger nativeFlow = success ? (owner.equals(to) ? value : BigInteger.ZERO).subtract(owner.equals(from) ? value : BigInteger.ZERO) : BigInteger.ZERO;
             Map<String, BigInteger> flows = new LinkedHashMap<>();
+            Map<String, BigInteger> directPayments = new LinkedHashMap<>();
             List<String> nfts = new ArrayList<>();
             JSONArray logs = receipt.getJSONArray("logs");
             if (success) for (int i = 0; i < logs.length(); i++) {
@@ -70,11 +81,15 @@ public final class EvmTransactionDigest {
                 String data = log.optString("data", "");
                 if (!data.matches("(?i)0x[0-9a-f]{64}")) continue;
                 BigInteger amount = new BigInteger(data.substring(2), 16);
+                if (owner.equals(sender) && to != null && to.equals(recipient))
+                    directPayments.put(token, directPayments.getOrDefault(token, BigInteger.ZERO).add(amount));
                 BigInteger delta = (owner.equals(recipient) ? amount : BigInteger.ZERO).subtract(owner.equals(sender) ? amount : BigInteger.ZERO);
                 if (delta.signum() != 0) flows.put(token, flows.getOrDefault(token, BigInteger.ZERO).add(delta));
             }
             flows.entrySet().removeIf(e -> e.getValue().signum() == 0);
-            return new EvmTransactionDigest(owner, from, to, selector, input, success, nativeFlow, flows, nfts);
+            String blockNumber = tx.optString("blockNumber", "");
+            try { EvmRpcClient.quantity(blockNumber); } catch (IOException invalid) { blockNumber = ""; }
+            return new EvmTransactionDigest(owner, hash.toLowerCase(Locale.ROOT), from, to, selector, input, success, nativeFlow, flows, directPayments, blockNumber, nfts);
         } catch (JSONException e) { throw new IOException("Invalid transaction receipt"); }
     }
 
