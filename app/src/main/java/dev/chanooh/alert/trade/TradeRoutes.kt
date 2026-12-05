@@ -11,7 +11,7 @@ internal const val NATIVE = "0x0000000000000000000000000000000000000000"
 
 internal data class Market(val token: String, val label: String, val payment: String, val inner: InnerMarket? = null, val source: RouteSource = RouteSource.AUTO)
 internal data class InnerMarket(val protocol: String, val router: String, val version: Int = 0, val signature: String? = null, val roles: List<String> = emptyList(),
-    val amountNumerator: BigInteger? = null, val amountDenominator: BigInteger? = null)
+    val amountNumerator: BigInteger? = null, val amountDenominator: BigInteger? = null, val types: List<String> = emptyList())
 internal data class Swap(
     val label: String, val target: String, val value: BigInteger, val data: String,
     val inputAsset: String, val input: BigInteger, val outputAsset: String, val output: BigInteger?,
@@ -158,6 +158,12 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
                         val inferredAmount = if (inner.amountNumerator != null && inner.amountDenominator != null)
                             amount * inner.amountNumerator / inner.amountDenominator else amount
                         require(inferredAmount > Z) { "推算的买入金额为零" }
+                        val amountIndex = inner.roles.indexOf("amount")
+                        if (amountIndex >= 0) {
+                            val type = inner.types.getOrNull(amountIndex).orEmpty()
+                            val width = type.removePrefix("uint").toIntOrNull() ?: 256
+                            require(inferredAmount.bitLength() <= width) { "买入金额超出合约参数精度" }
+                        }
                         val words = inner.roles.map {
                             when (it) {
                                 "token" -> token

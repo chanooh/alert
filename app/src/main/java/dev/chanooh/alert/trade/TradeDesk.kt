@@ -195,6 +195,8 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
                             val sellRoute = TradeRoutes(rpc, profile.id, aggregators).swap(market, signer.address(), false, received, 10000)
                             if (engine.allowance(sellRoute) < received) engine.approve(sellRoute, token, gas, unlimited)
                         }
+                    } else {
+                        withContext(Dispatchers.Main) { stateInternal.value = stateInternal.value.copy(notice = "买单尚未确认，买后预授权未执行；请查看订单") }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

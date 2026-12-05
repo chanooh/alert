@@ -115,9 +115,10 @@ internal class TradeExecution(
         return try { retry(sent) } catch (_: java.io.IOException) { sent }
     }
 
-    fun refresh(row: TradeOrder): TradeOrder {
+    fun refresh(row: TradeOrder): TradeOrder = synchronized(accountLock) {
         require(row.chainId == chain)
-        if (row.terminal) return row
+        val latest = orders.all().firstOrNull { it.chainId == row.chainId && it.hash == row.hash } ?: row
+        if (latest.terminal) return@synchronized latest
         rpc.verify(chain)
         val receipt = read("eth_getTransactionReceipt", row.hash) as? JSONObject
         val state = if (receipt != null) {
@@ -135,9 +136,9 @@ internal class TradeExecution(
             } else if (qty("eth_getTransactionCount", row.wallet, "latest") > row.nonce) OrderStatus.NONCE_CONSUMED
             else OrderStatus.UNKNOWN
         }
-        val next = row.copy(status = state)
+        val next = latest.copy(status = state)
         orders.write(next)
-        return next
+        next
     }
 
     fun retry(row: TradeOrder): TradeOrder = synchronized(accountLock) {

@@ -95,6 +95,8 @@ class TradeExecutionTest {
         assertEquals(target, decoded.to)
         h.receiptStatus = "0x1"
         assertEquals(OrderStatus.CONFIRMED, h.engine.refresh(result).status)
+        h.receiptStatus = null
+        assertEquals(OrderStatus.CONFIRMED, h.engine.refresh(result).status)
     }
 
     @Test fun timeoutResendsSameBytesAndRevertNeverSigns() {

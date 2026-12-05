@@ -113,4 +113,22 @@ class TradeRoutesTest {
         tx.put("input", call(signature, uint(32), addr(NATIVE), addr(token), uint(amount), uint(2), uint(160), uint(1), uint(7)))
         assertNull(catalog.infer(token, EvmTransactionDigest.parse(tx, receipt, wallet)))
     }
+
+    @Test fun catalogRecognizesBuyDirectionAndEnforcesIntegerWidth() {
+        val signature = "swapExactInput(address,uint128,uint128,bool)"
+        val aliases = JSONArray(listOf(listOf("token"), listOf("amountIn"), listOf("minOut"), listOf("buy")))
+        val catalog = TradeCatalog(JSONObject().put("entries", JSONArray().put(JSONObject().put("signature", signature).put("names", aliases))).toString())
+        val hash = "0x" + "44".repeat(32)
+        val tx = JSONObject().put("hash", hash).put("from", wallet).put("to", router).put("value", "0x3e8")
+            .put("input", call(signature, addr(token), uint(amount), uint(2), uint(1)))
+        val transfer = JSONObject().put("address", token).put("topics", JSONArray()
+            .put(topic("Transfer(address,address,uint256)")).put("0x" + addr(router)).put("0x" + addr(wallet))).put("data", "0x" + uint(50))
+        val receipt = JSONObject().put("transactionHash", hash).put("status", "0x1").put("logs", JSONArray().put(transfer))
+        val market = requireNotNull(catalog.infer(token, EvmTransactionDigest.parse(tx, receipt, wallet)))
+        val routes = TradeRoutes(rpc { _, _ -> error("No RPC expected") }, 56)
+        assertEquals(call(signature, addr(token), uint(10), uint(0), uint(1)), routes.swap(market, wallet, true, BigInteger.TEN, 10000).data)
+        assertThrows(IllegalArgumentException::class.java) { routes.swap(market, wallet, true, BigInteger.ONE.shiftLeft(128), 10000) }
+        tx.put("input", call(signature, addr(token), uint(amount), uint(2), uint(0)))
+        assertNull(catalog.infer(token, EvmTransactionDigest.parse(tx, receipt, wallet)))
+    }
 }

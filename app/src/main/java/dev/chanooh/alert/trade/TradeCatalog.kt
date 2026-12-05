@@ -11,9 +11,16 @@ internal class TradeCatalog(json: String) {
     private val signatures = catalog.map { it.getString("signature") }.distinct().groupBy { call(it).take(10) }
     private val entries: Map<String, List<Entry>> = catalog.mapNotNull { row ->
         val sig = row.getString("signature")
-        if (!sig.matches(Regex("(?i)(buy|buyExactIn|buyExactInWithRecipient|buyExactNative|buyTokens|buyWithQuote|buyTokenAMAP|buyByBudget|purchaseTokenAMAP|buyEth|buyToken|purchase|buyExactETH)\\((?:address|uint256|bool|bytes32)(?:,(?:address|uint256|bool|bytes32))*\\)")))
+        if (!sig.matches(Regex("(?i)(buy|buyExactIn|buyExactInWithRecipient|buyExactNative|buyTokens|buyWithQuote|buyTokenAMAP|buyByBudget|purchaseTokenAMAP|buyEth|buyToken|purchase|buyExactETH|swapExactInput)\\((?:address|uint(?:[0-9]+)?|bool|bytes32)(?:,(?:address|uint(?:[0-9]+)?|bool|bytes32))*\\)")))
             return@mapNotNull null
         val types = sig.substringAfter('(').substringBeforeLast(')').split(',')
+        if (types.any { type ->
+                if (!type.startsWith("uint")) false else {
+                    val suffix = type.removePrefix("uint")
+                    val width = if (suffix.isEmpty()) 256 else suffix.toIntOrNull() ?: 0
+                    width !in 8..256 || width % 8 != 0
+                }
+            }) return@mapNotNull null
         val names = row.getJSONArray("names")
         if (types.size != names.length() || types.size > 8) return@mapNotNull null
         Entry(sig, types, types.indices.map { i ->
@@ -55,6 +62,10 @@ internal class TradeCatalog(json: String) {
                 val word = word(raw, i)
                 val numeric = BigInteger(word, 16)
                 val names = entry.names[i]
+                if (type.startsWith("uint")) {
+                    val width = type.removePrefix("uint").takeIf(String::isNotEmpty)?.toIntOrNull() ?: 256
+                    if (width !in 8..256 || width % 8 != 0 || numeric.bitLength() > width) return@mapIndexed null
+                }
                 when (type) {
                     "address" -> when (decodedAddress(raw, i)) {
                         token -> "token"
@@ -77,8 +88,11 @@ internal class TradeCatalog(json: String) {
             if (roles.any { it == null } || "token" !in roles || roles.count { it == "amount" } > 1 ||
                 roles.count { it == "min" } > 1 || roles.count { it == "deadline" } > 1 ||
                 payment != NATIVE && "amount" !in roles) return@mapNotNull null
+            if (entry.signature.startsWith("swapExactInput(", true) && entry.types.indices.none { i ->
+                    entry.types[i] == "bool" && "buy" in entry.names[i] && number(raw, i) == BigInteger.ONE
+                }) return@mapNotNull null
             InnerMarket("catalog", router, signature = entry.signature, roles = roles.filterNotNull(),
-                amountNumerator = numerator, amountDenominator = if (numerator != null) paid else null)
+                amountNumerator = numerator, amountDenominator = if (numerator != null) paid else null, types = entry.types)
         }.distinct()
         return matches.singleOrNull()?.let { Market(token, "历史 ABI 推断", payment, it) }
     }
