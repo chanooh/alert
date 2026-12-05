@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const MAX_BODY = 1024 * 1024;
 const MAX_RESPONSE = 4 * 1024 * 1024;
+const FORWARDABLE = new Set(['x-client-id','x-api-key','ok-access-key','ok-access-sign','ok-access-timestamp','ok-access-passphrase']);
 
 function authorized(header, secret) {
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
@@ -44,7 +45,9 @@ export function validateTargets(targets) {
     for (const [name, value] of Object.entries(headers)) {
       if (!/^[a-z0-9-]+$/i.test(name) || typeof value !== 'string' || /[\r\n]/.test(value) || /^(host|content-length|connection|transfer-encoding)$/i.test(name)) throw new Error('Invalid target header');
     }
-    validated.set(id, { url: url.href, method, headers });
+    const forwardHeaders = target.forwardHeaders ?? [];
+    if (!Array.isArray(forwardHeaders) || forwardHeaders.some(name => !FORWARDABLE.has(name))) throw new Error('Invalid forwarded header');
+    validated.set(id, { url: url.href, method, headers, forwardHeaders });
   }
   return validated;
 }
@@ -59,7 +62,14 @@ export function createRelayHandler({ token, targets, fetchImpl = fetch, timeoutM
     const target = upstreams.get(match[1]);
     if (req.method !== target.method) return reply(res, 405, { error: 'method not allowed' });
     const url = new URL(target.url);
-    if (match[2]) for (const [key, value] of new URLSearchParams(match[2])) url.searchParams.append(key, value);
+    if (match[2]) {
+      const supplied = new URLSearchParams(match[2]);
+      for (const key of new Set(supplied.keys())) {
+        if (url.searchParams.has(key) || supplied.getAll(key).length !== 1) return reply(res, 400, { error: 'duplicate query parameter' });
+      }
+      // Keep original query encoding for APIs that sign the exact request path.
+      url.search = url.search ? url.search + '&' + match[2] : '?' + match[2];
+    }
     let body;
     try { body = await readLimited(req, MAX_BODY); }
     catch { return reply(res, 413, { error: 'request too large' }); }
@@ -67,7 +77,11 @@ export function createRelayHandler({ token, targets, fetchImpl = fetch, timeoutM
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const headers = { 'content-type': 'application/json', ...target.headers };
+      const forwarded = Object.fromEntries(target.forwardHeaders.flatMap(name => {
+        const value = req.headers[name];
+        return typeof value === 'string' && value.length <= 4096 ? [[name,value]] : [];
+      }));
+      const headers = { 'content-type': 'application/json', ...forwarded, ...target.headers };
       const response = await fetchImpl(url, { method: target.method, headers, body: target.method === 'POST' ? body : undefined, redirect: 'manual', signal: controller.signal });
       if (response.status >= 300 && response.status < 400) return reply(res, 502, { error: 'upstream redirect refused' });
       const bytes = response.body ? await readLimited(response.body, MAX_RESPONSE) : Buffer.alloc(0);

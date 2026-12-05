@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { createRelayHandler, validateTargets } from '../rpc-relay.mjs';
 
 const token = 'test-token-012345678901234567890123456789';
-const targets = { rpc: { url: 'https://rpc.example.test/rpc?fixed=1' }, quote: { url: 'https://api.example.test/quote', method: 'GET' } };
+const targets = { rpc: { url: 'https://rpc.example.test/rpc?fixed=1' },
+  quote: { url: 'https://api.example.test/quote', method: 'GET', forwardHeaders: ['ok-access-sign'] } };
 
 async function withRelay(fetchImpl, fn, timeoutMs) {
   const server = createServer(createRelayHandler({ token, targets, fetchImpl, timeoutMs }));
@@ -45,6 +46,26 @@ test('refuses redirects and oversized responses', async () => {
   await withRelay(async () => new Response(Buffer.alloc(4 * 1024 * 1024 + 1)), async base => {
     assert.equal((await fetch(`${base}/v1/relay/rpc`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })).status, 502);
   });
+});
+
+test('preserves signed query encoding and scopes client API headers to their target', async () => {
+  const calls = [];
+  await withRelay(async (url, options) => {
+    calls.push({url: url.href, headers: options.headers});
+    return new Response('{}');
+  }, async base => {
+    const headers = {authorization: `Bearer ${token}`, 'ok-access-sign': 'fixture-signature', cookie: 'not-forwarded'};
+    assert.equal((await fetch(`${base}/v1/relay/quote?q=a%20b&other=%2B`, {headers})).status, 200);
+    assert.equal(calls[0].url, 'https://api.example.test/quote?q=a%20b&other=%2B');
+    assert.equal(calls[0].headers['ok-access-sign'], 'fixture-signature');
+    assert.equal(calls[0].headers.authorization, undefined);
+    assert.equal(calls[0].headers.cookie, undefined);
+    assert.equal((await fetch(`${base}/v1/relay/rpc?fixed=2`, {headers, method:'POST'})).status, 400);
+    assert.equal((await fetch(`${base}/v1/relay/quote?q=1&q=2`, {headers})).status, 400);
+    assert.equal((await fetch(`${base}/v1/relay/rpc`, {headers, method:'POST'})).status, 200);
+    assert.equal(calls[1].headers['ok-access-sign'], undefined);
+  });
+  assert.throws(() => validateTargets({x: {url:'https://api.example.test', forwardHeaders:['authorization']}}));
 });
 
 test('times out an upstream and rejects unsafe target configuration', async () => {
