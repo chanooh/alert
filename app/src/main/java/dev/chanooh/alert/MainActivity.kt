@@ -78,6 +78,11 @@ import dev.chanooh.alert.ui.CleanupDialog
 import dev.chanooh.alert.ui.MuteControlSheet
 import dev.chanooh.alert.ui.NotificationTab
 import dev.chanooh.alert.ui.SettingsTab
+import dev.chanooh.alert.ui.TradeTab
+import dev.chanooh.alert.trade.TradeDesk
+import dev.chanooh.alert.trade.TradeInput
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.material.icons.rounded.SwapHoriz
 import dev.chanooh.alert.ui.theme.AlertTheme
 import dev.chanooh.alert.ui.theme.LocalAlertColors
 import kotlinx.coroutines.delay
@@ -141,6 +146,8 @@ private fun AlertHome(
     val snackbarHostState = remember { SnackbarHostState() }
     val colors = LocalAlertColors.current
 
+    val tradeDesk: TradeDesk = viewModel()
+    var tradeSeed by remember { mutableStateOf<TradeInput?>(null) }
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
@@ -342,6 +349,17 @@ private fun AlertHome(
                         }
                     }
                 )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2; selectionMode = false; selectedIds = emptySet() },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("交易", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                )
             }
 
             if (selectedTab == 0) {
@@ -413,6 +431,8 @@ private fun AlertHome(
                     },
                     modifier = Modifier.weight(1f)
                 )
+            } else if (selectedTab == 2) {
+                TradeTab(tradeDesk, tradeSeed, modifier = Modifier.weight(1f))
             } else {
                 SettingsTab(
                     persisted = persisted,
@@ -431,6 +451,9 @@ private fun AlertHome(
         AlertDetailSheet(
             item = item,
             onDismiss = { detailItemId = null },
+            onOpenTrade = TradeInput.alert(item)?.let { request ->
+                { tradeSeed = request; detailItemId = null; selectedTab = 2 }
+            },
             onAcknowledgeCritical = { eventId ->
                 val store = ActiveAlertStore(appContext)
                 store.remove(eventId)

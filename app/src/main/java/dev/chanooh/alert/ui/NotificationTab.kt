@@ -729,6 +729,7 @@ private fun EmptyInboxState(
 fun AlertDetailSheet(
     item: AlertHistoryItem,
     onDismiss: () -> Unit,
+    onOpenTrade: (() -> Unit)? = null,
     onAcknowledgeCritical: (String) -> Unit,
     onDeleteConfirmed: (AlertHistoryItem) -> Unit,
     onFeedback: (String) -> Unit
@@ -824,6 +825,10 @@ fun AlertDetailSheet(
                         )
                     }
                 }
+            }
+
+            if (onOpenTrade != null) {
+                OutlinedButton(onClick = onOpenTrade) { Text("查看交易") }
             }
 
             if (entities.isNotEmpty()) {
