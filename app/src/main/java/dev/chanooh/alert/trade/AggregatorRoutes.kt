@@ -132,15 +132,9 @@ internal class AggregatorRoutes(
                     if (asset.optLong("chainIndex") != chain || asset.optBoolean("isRiskToken")) return@runCatching
                     val owner = asset.optString("address")
                     if (owner.isNotEmpty() && !owner.equals(wallet, true)) return@runCatching
-                    val address = address(asset.getString("tokenContractAddress"))
-                    if (address in setOf(NATIVE, API_NATIVE)) return@runCatching
-                    val units = raw(asset.getString("rawBalance"))
-                    if (units <= z) return@runCatching
-                    val balance = TokenAmounts.format(units, asset.getInt("decimals"))
-                    val symbol = asset.optString("symbol").replace(Regex("[\\p{C}]"), "").take(24).ifBlank { address.take(10) }
-                    val usd = asset.optString("tokenPrice").takeIf { it.length <= 64 }?.toBigDecimalOrNull()
-                        ?.takeIf { it.signum() > 0 }?.multiply(balance.toBigDecimal())
-                    put(address, Holding(address, symbol, "$balance $symbol", usd))
+                    val holding = IndexedHolding.from(asset.getString("tokenContractAddress"), asset.optString("rawBalance"),
+                        asset.optString("balance"), asset.optString("decimals"), asset.optString("symbol"), asset.optString("tokenPrice"))
+                    if (holding != null) put(holding.address, holding)
                 }
             }
         }

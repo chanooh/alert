@@ -3,7 +3,6 @@ package dev.chanooh.alert.trade
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
-import java.math.BigDecimal
 
 internal class AnkrInventory(private val http: TradeHttpClient, private val relay: TradeRelay) {
     fun read(chain: Long, wallet: String, key: String): Pair<Map<String, Holding>, Boolean>? {
@@ -33,14 +32,9 @@ internal class AnkrInventory(private val http: TradeHttpClient, private val rela
                 val asset = assets.getJSONObject(i)
                 if (asset.optString("blockchain") != network || !asset.optString("holderAddress").equals(owner, true) ||
                     !asset.optString("tokenType").equals("ERC20", true)) return@runCatching
-                val address = EvmAbi.address(asset.getString("contractAddress"))
-                val raw = asset.getString("balanceRawInteger").toBigInteger()
-                if (raw.signum() <= 0) return@runCatching
-                val quantity = TokenAmounts.format(raw, asset.getInt("tokenDecimals"))
-                val symbol = asset.optString("tokenSymbol").replace(Regex("[\\p{C}]"), "").take(24).ifBlank { address.take(10) }
-                val price = asset.optString("tokenPrice").takeIf { it.length <= 64 }?.toBigDecimalOrNull()
-                    ?.takeIf { it > BigDecimal.ZERO }
-                rows[address] = Holding(address, symbol, "$quantity $symbol", price?.multiply(quantity.toBigDecimal()))
+                val holding = IndexedHolding.from(asset.getString("contractAddress"), asset.optString("balanceRawInteger"),
+                    asset.optString("balance"), asset.optString("tokenDecimals"), asset.optString("tokenSymbol"), asset.optString("tokenPrice"))
+                if (holding != null) rows[holding.address] = holding
             }
             cursor = data.optString("nextPageToken").takeIf { it.isNotBlank() && it != "null" }
             if (cursor == null) return rows to false
