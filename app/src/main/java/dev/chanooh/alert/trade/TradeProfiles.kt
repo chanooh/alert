@@ -118,6 +118,8 @@ internal class TradeStorage(context: Context) : TradeOrders {
     fun okx() = OkxAccess(relaySecrets.getTradingApiSecret("okx_key"), relaySecrets.getTradingApiSecret("okx_secret"),
         relaySecrets.getTradingApiSecret("okx_passphrase"))
     fun kyberKey() = relaySecrets.getTradingApiSecret("kyber_key")
+    fun ankrKey() = relaySecrets.getTradingApiSecret("ankr_key")
+    fun writeAnkrKey(key: String) { relaySecrets.setTradingApiSecret("ankr_key", key) }
     fun writeAggregators(okx: OkxAccess, kyber: String) {
         require(okx.configured || listOf(okx.key, okx.secret, okx.passphrase).all(String::isEmpty)) { "OKX 凭据必须填齐" }
         relaySecrets.setTradingApiSecret("okx_key", okx.key)
@@ -149,9 +151,10 @@ internal class TradeStorage(context: Context) : TradeOrders {
     private fun encodeOrder(r: TradeOrder) = JSONObject().put("chain", r.chainId).put("hash", r.hash).put("raw", r.raw)
         .put("wallet", r.wallet).put("to", r.to).put("data", r.data).put("value", r.value.toString()).put("nonce", r.nonce.toString())
         .put("gas", r.gas.toString()).put("price", r.gasPrice.toString()).put("action", r.action).put("token", r.token)
-        .put("created", r.createdAt).put("status", r.status.name).put("replaces", r.replaces)
+        .put("created", r.createdAt).put("status", r.status.name).put("replaces", r.replaces).put("priorityFee", r.priorityFee?.toString())
     private fun decodeOrder(r: JSONObject) = TradeOrder(r.getLong("chain"), r.getString("hash"), r.getString("raw"),
         r.getString("wallet"), r.getString("to"), r.getString("data"), r.getString("value").toBigInteger(), r.getString("nonce").toBigInteger(),
         r.getString("gas").toBigInteger(), r.getString("price").toBigInteger(), r.getString("action"), r.getString("token"), r.getLong("created"),
-        OrderStatus.valueOf(r.getString("status")), r.optString("replaces").ifEmpty { null })
+        OrderStatus.valueOf(r.getString("status")), r.optString("replaces").ifEmpty { null },
+        r.optString("priorityFee").takeIf { it.isNotBlank() && it != "null" }?.toBigInteger())
 }

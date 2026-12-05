@@ -21,8 +21,9 @@ Android sets the RPC target ID per chain for the first configured RPC URL. Provi
 | `okx-swap` | GET | `/api/v6/dex/aggregator/swap` |
 | `okx-approve` | GET | `/api/v6/dex/aggregator/approve-transaction` |
 | `okx-holdings` | GET | `/api/v6/dex/balance/all-token-balances-by-address` |
+| `ankr` | POST | `/multichain/<server-configured-key>` |
 
-Use `https://web3.okx.com` for OKX and explicitly allow the four `ok-access-*` headers used by the client. For KyberSwap, match the base URL used by the app: `https://api.kyberswap.com/swap` with an API key, or `https://aggregator-api.kyberswap.com` without one. Allow `x-client-id` and optionally `x-api-key` only for the Kyber targets. Avoid request logging that records headers, bodies, or private upstream URLs.
+Use `https://web3.okx.com` for OKX and explicitly allow the four `ok-access-*` headers used by the client. For KyberSwap, match the base URL used by the app: `https://api.kyberswap.com/swap` with an API key, or `https://aggregator-api.kyberswap.com` without one. Allow `x-client-id` and optionally `x-api-key` only for the Kyber targets. Configure `ankr` with the complete private upstream URL on the server; it is never supplied by the device as a relay path. Avoid request logging that records headers, bodies, or private upstream URLs.
 
 Use a valid certificate trusted by Android, restrict access at the firewall when possible, and rotate the bearer token if exposed. The relay must not be configured as an open proxy. Do not retry a transaction by constructing a new signed transaction after a timeout; clients may query the transaction hash and resend the same signed bytes.
 

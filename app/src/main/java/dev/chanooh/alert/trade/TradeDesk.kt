@@ -177,30 +177,34 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
             val before = if (buy && preApprove) rpc.balance(signer.address(), token) else null
             val sent = engine.execute(current.swap, buy, token, gas)
             if (before == null) return@work sent
-            var status = sent
-            try {
-                repeat(12) {
-                    if (!status.terminal) {
-                        delay(1500)
-                        status = engine.refresh(status)
+            viewModelScope.launch(Dispatchers.IO) {
+                var status = sent
+                try {
+                    repeat(12) {
+                        if (!status.terminal) {
+                            delay(1500)
+                            status = engine.refresh(status)
+                        }
                     }
-                }
-                if (status.status == OrderStatus.CONFIRMED) {
-                    val received = rpc.balance(signer.address(), token) - before
-                    if (received.signum() > 0) {
-                        val market = if (useInner) analysis.inner ?: return@work status else
-                            Market(token, "外盘", payment.ifBlank { NATIVE }.let(EvmAbi::address), source = source)
-                        val aggregators = if (useInner) null else AggregatorRoutes(profile.id, http, rpc, storage.relay(), storage.okx(), storage.kyberKey())
-                        val sellRoute = TradeRoutes(rpc, profile.id, aggregators).swap(market, signer.address(), false, received, 10000)
-                        if (engine.allowance(sellRoute) < received) engine.approve(sellRoute, token, gas, unlimited)
+                    if (status.status == OrderStatus.CONFIRMED) {
+                        val received = rpc.balance(signer.address(), token) - before
+                        if (received.signum() > 0) {
+                            val market = if (useInner) analysis.inner ?: return@launch else
+                                Market(token, "外盘", payment.ifBlank { NATIVE }.let(EvmAbi::address), source = source)
+                            val aggregators = if (useInner) null else AggregatorRoutes(profile.id, http, rpc, storage.relay(), storage.okx(), storage.kyberKey())
+                            val sellRoute = TradeRoutes(rpc, profile.id, aggregators).swap(market, signer.address(), false, received, 10000)
+                            if (engine.allowance(sellRoute) < received) engine.approve(sellRoute, token, gas, unlimited)
+                        }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) { stateInternal.value = stateInternal.value.copy(notice = "买单已记录，买后预授权未完成") }
+                } finally {
+                    withContext(Dispatchers.Main) { stateInternal.value = stateInternal.value.copy(orders = runCatching { storage.all() }.getOrDefault(stateInternal.value.orders)) }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                stateInternal.value = stateInternal.value.copy(notice = "买单已记录，买后预授权未完成")
             }
-            status
+            sent
         }, done)
     }
 
@@ -228,7 +232,10 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         val indexed = if (okx.configured) runCatching {
             AggregatorRoutes(profile.id, http, rpc, storage.relay(), okx, "").inventory(wallet)
         }.getOrNull() else null
-        val discovered = indexed?.let { it to false } ?: discover(profile, wallet)
+        val ankr = if (indexed == null && storage.ankrKey().isNotBlank()) runCatching {
+            AnkrInventory(http, storage.relay()).read(profile.id, wallet, storage.ankrKey())
+        }.getOrNull() else null
+        val discovered = indexed?.let { it to false } ?: ankr ?: discover(profile, wallet)
         val candidates = (storage.tracked(profile.id) + storage.all().filter { it.chainId == profile.id && it.wallet.equals(wallet, true) }
             .map { it.token }).filter { it !in discovered.first.keys }.take(30)
         val queries = candidates.map { asset -> java.util.concurrent.Callable {
@@ -243,7 +250,7 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         val partial = discovered.second || candidates.size == 30 || results.any { it.isFailure }
         val checked = results.mapNotNull { it.getOrNull() }
         HoldingsResult(native, (discovered.first.values + checked).sortedByDescending { it.usd },
-            if (indexed != null) "OKX + 链上余额" else if (explorers.containsKey(profile.id)) "Blockscout + 链上余额" else "订单与自选代币", partial)
+            if (indexed != null) "OKX + 链上余额" else if (ankr != null) "Ankr + 链上余额" else if (explorers.containsKey(profile.id)) "Blockscout + 链上余额" else "订单与自选代币", partial)
     }, done)
     private fun discover(profile: TradeChainProfile, wallet: String): Pair<Map<String, Holding>, Boolean> {
         val host = explorers[profile.id] ?: return emptyMap<String, Holding>() to true
@@ -298,8 +305,18 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         storage.writeChains(storage.chains().filter { it.id != id })
     }) { reloadProfiles() }
     fun setRelay(base: String, token: String) = work({ storage.writeRelay(TradeRelay(base.trim(), token.trim())) }) { reloadProfiles() }
-    fun setAggregators(key: String, secret: String, passphrase: String, kyber: String) =
-        work({ storage.writeAggregators(OkxAccess(key.trim(), secret.trim(), passphrase.trim()), kyber.trim()) }) {
+    fun setAggregators(key: String, secret: String, passphrase: String, kyber: String, ankr: String, clearOkx: Boolean, clearKyber: Boolean, clearAnkr: Boolean) =
+        work({
+            val fields = listOf(key.trim(), secret.trim(), passphrase.trim())
+            val okx = when {
+                clearOkx -> OkxAccess("", "", "")
+                fields.all(String::isEmpty) -> storage.okx()
+                else -> OkxAccess(fields[0], fields[1], fields[2])
+            }
+            val savedKyber = when { clearKyber -> ""; kyber.isBlank() -> storage.kyberKey(); else -> kyber.trim() }
+            storage.writeAggregators(okx, savedKyber)
+            if (clearAnkr) storage.writeAnkrKey("") else if (ankr.isNotBlank()) storage.writeAnkrKey(ankr.trim())
+        }) {
             stateInternal.value = stateInternal.value.copy(notice = "行情凭据已保存")
         }
     fun tradeOptions(unlimited: Boolean, preApprove: Boolean, route: RouteSource) {

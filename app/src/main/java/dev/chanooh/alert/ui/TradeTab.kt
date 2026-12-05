@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,6 +59,8 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
     val clip = LocalClipboardManager.current
     var section by remember { mutableStateOf("交易") }
     var chainId by remember { mutableStateOf<Long?>(null) }
+    var unresolvedChain by remember { mutableStateOf(false) }
+    var missingChainId by remember { mutableStateOf<Long?>(null) }
     val chain = state.chains.firstOrNull { it.id == chainId } ?: state.chains.first()
     var tx by remember { mutableStateOf("") }
     var sourceWallet by remember { mutableStateOf("") }
@@ -101,6 +105,8 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
         token = fromAlert.token
         sourceWallet = fromAlert.owner
         inputsChanged()
+        missingChainId = fromAlert.chain?.takeIf { id -> state.chains.none { it.id == id } }
+        unresolvedChain = fromAlert.chain == null || missingChainId != null
         if (fromAlert.chain != null) state.chains.find { it.id == fromAlert.chain }?.let {
             chainId = it.id
             if (it.rpcs.isNotEmpty()) inspect(it, fromAlert)
@@ -121,13 +127,15 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TradeMenu(chain.name, state.chains.map { it.name to it.id }, !state.busy && section != "订单") {
-                    chainId = it; inputsChanged(); holdings = null; amount = ""
+                TradeMenu(if (unresolvedChain) "选择链" else chain.name, state.chains.map { it.name to it.id }, !state.busy && section != "订单") {
+                    chainId = it; unresolvedChain = false; missingChainId = null; inputsChanged(); holdings = null; amount = ""
                 }
                 TextButton(onClick = { config = true }, enabled = !state.busy) { Text("链设置") }
                 TextButton(onClick = { relay = true }, enabled = !state.busy) { Text("中转") }
                 TextButton(onClick = { api = true }, enabled = !state.busy) { Text("行情 API") }
             }
+            if (unresolvedChain) Text(missingChainId?.let { "通知中的链 $it 尚未配置，请选择对应链或添加配置" }
+                ?: "通知未提供链信息，请选择对应链", color = MaterialTheme.colorScheme.error)
             val wallet = state.wallet
             when {
                 wallet != null -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,7 +165,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                     TradeField(token, { token = it.trim(); inputsChanged() }, "代币 CA", !state.busy)
                     TradeField(tx, { tx = it.trim(); sourceWallet = ""; inputsChanged() }, "原交易哈希", !state.busy)
                     OutlinedButton(onClick = { inspect(chain, TradeInput(chain.id, tx, token, sourceWallet)) },
-                        enabled = !state.busy && (tx.isNotBlank() || token.isNotBlank())) { Text("解析") }
+                        enabled = !state.busy && !unresolvedChain && (tx.isNotBlank() || token.isNotBlank())) { Text("解析") }
                 }
                 val found = analysis
                 if (found != null) {
@@ -193,7 +201,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = buy, enabled = !state.busy, onClick = { buy = true; amount = ""; priceQuote = null }, label = { Text("买入") })
-                            FilterChip(selected = !buy, enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog")),
+                            FilterChip(selected = !buy, enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple")),
                                 onClick = { buy = false; amount = ""; priceQuote = null }, label = { Text("卖出") })
                         }
                         val payAsset = if (inner) found.inner?.payment else payment.lowercase().ifBlank { NATIVE }
@@ -318,16 +326,25 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
     var secret by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var kyber by remember { mutableStateOf("") }
+    var ankr by remember { mutableStateOf("") }
+    var clearOkx by remember { mutableStateOf(false) }
+    var clearKyber by remember { mutableStateOf(false) }
+    var clearAnkr by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, title = { Text("行情 API") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SecretTradeField(okx, { okx = it }, "OKX API Key", !busy)
                 SecretTradeField(secret, { secret = it }, "OKX Secret", !busy)
                 SecretTradeField(pass, { pass = it }, "OKX Passphrase", !busy)
                 SecretTradeField(kyber, { kyber = it }, "KyberSwap API Key（可选）", !busy)
+                SecretTradeField(ankr, { ankr = it }, "Ankr Multichain API Key（可选）", !busy)
+                Text("留空保持现有凭据；更新 OKX 时请填写全部三项。", style = MaterialTheme.typography.bodySmall)
+                FilterChip(selected = clearOkx, onClick = { clearOkx = !clearOkx }, label = { Text("清除 OKX 凭据") })
+                FilterChip(selected = clearKyber, onClick = { clearKyber = !clearKyber }, label = { Text("清除 KyberSwap 凭据") })
+                FilterChip(selected = clearAnkr, onClick = { clearAnkr = !clearAnkr }, label = { Text("清除 Ankr 凭据") })
             }
         },
-        confirmButton = { Button(onClick = { desk.setAggregators(okx, secret, pass, kyber); close() }, enabled = !busy) { Text("保存") } },
+        confirmButton = { Button(onClick = { desk.setAggregators(okx, secret, pass, kyber, ankr, clearOkx, clearKyber, clearAnkr); close() }, enabled = !busy) { Text("保存") } },
         dismissButton = { TextButton(onClick = close) { Text("返回") } })
 }
 
@@ -444,4 +461,5 @@ private fun OrderStatus.display() = when (this) {
     OrderStatus.CONFIRMED -> "已确认"
     OrderStatus.REVERTED -> "执行回滚"
     OrderStatus.REPLACED -> "Nonce 已由其他交易使用"
+    OrderStatus.NONCE_CONSUMED -> "Nonce 已使用，交易结果待核实"
 }

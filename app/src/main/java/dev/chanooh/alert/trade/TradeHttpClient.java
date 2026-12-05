@@ -121,7 +121,7 @@ public final class TradeHttpClient {
     }
 
     private static boolean relayHeader(String name) {
-        return name.matches("(?i)^(x-client-id|x-api-key|ok-access-(key|sign|timestamp|passphrase))$");
+        return name.matches("(?i)^(content-type|x-client-id|x-api-key|ok-access-(key|sign|timestamp|passphrase))$");
     }
 
     private static byte[] readLimited(InputStream stream) throws IOException {

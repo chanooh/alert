@@ -10,7 +10,8 @@ private val Z = BigInteger.ZERO
 internal const val NATIVE = "0x0000000000000000000000000000000000000000"
 
 internal data class Market(val token: String, val label: String, val payment: String, val inner: InnerMarket? = null, val source: RouteSource = RouteSource.AUTO)
-internal data class InnerMarket(val protocol: String, val router: String, val version: Int = 0, val signature: String? = null, val roles: List<String> = emptyList())
+internal data class InnerMarket(val protocol: String, val router: String, val version: Int = 0, val signature: String? = null, val roles: List<String> = emptyList(),
+    val amountNumerator: BigInteger? = null, val amountDenominator: BigInteger? = null)
 internal data class Swap(
     val label: String, val target: String, val value: BigInteger, val data: String,
     val inputAsset: String, val input: BigInteger, val outputAsset: String, val output: BigInteger?,
@@ -24,10 +25,10 @@ private val v2 = mapOf(
     56L to V2("PancakeSwap V2", "0x10ed43c718714eb63d5aa57b78b54704e256024e", "0xca143ce32fe78f1f7019d7d551a6402fc5350c73", "0x55d398326f99059ff775485246999027b3197955"),
     8453L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x8909dc15e40173ff4699343b6eb8132c65e18ec6", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
     42161L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0xf1d7cc64fb4452f05c498126312ebe29f30fbcf9", "0xaf88d065e77c8cc2239327c5edb3a432268e5831"),
-    43114L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x9e5a52f57b3038f1b8ee45f28b3c1967e22799c"),
+    43114L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c"),
     196L to V2("Uniswap V2", "0x182a927119d56008d921126764bf884221b10f59", "0xdf38f24fe153761634be942f9d859f3dba857e95"),
     4663L to V2("Uniswap V2", "0x89e5db8b5aa49aa85ac63f691524311aeb649eba", "0x8bceaa40b9acdfaedf85adf4ff01f5ad6517937f"),
-    999L to V2("Uniswap V2", "0x1f7d7550b1b028f7571e69a784071f0205fda", "0x89e5db8b5aa49aa85ac63f691524311aeb649eba"),
+    999L to V2("Uniswap V2", "0x1f7d7550b1b028f7571e69a784071f0205fd2efa", "0x89e5db8b5aa49aa85ac63f691524311aeb649eba"),
     99901L to V2("Uniswap V2", "0xe783de89a7f0408687f051e3e6d0beb62719ebad", "0xbbbcc62853a5fa27b93d6bab3e6f7ce841e25df2")
 )
 
@@ -47,7 +48,12 @@ private const val RH = "0x32a00df7c511a882f3a7a18bcd69367880239726"
 private const val ASCII = "0x1dcbe79af216b6c3cd5c20aed3e4cc90d75325ec"
 private val flap = mapOf(56L to "0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0",
     4663L to "0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09", 8453L to "0x0000bc1c4fd15dd79029af8f5d77d68ae4490000",
-    196L to "0xb30d8c4216e1f21f27444d2ffae3ad577808678")
+    196L to "0xb30d8c4216e1f21f27444d2ffaee3ad577808678")
+
+internal fun configuredRouteAddresses(): List<String> =
+    v2.values.flatMap { listOfNotNull(it.router, it.factory, it.bridge) } +
+        v3.values.flatMap { listOf(it.router, it.quoter, it.factory, it.wrapped) } +
+        listOf(AERO, AERO_FACTORY, FOUR_HELPER, OPEN_FOUR, RH, ASCII) + fourManagers.drop(1) + flap.values
 
 internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Long, private val aggregators: AggregatorRoutes? = null) {
     private fun read(contract: String, sig: String, vararg args: String, from: String? = null) =
@@ -148,18 +154,29 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
                         plan(call("buyByBudget(address,uint256,uint256,uint256,bytes)", token, uint(amount), uint(0), uint(0), uint(160), uint(0)))
                     }
                     "catalog" -> {
-                        require(buy && input == NATIVE) { "历史 ABI 推断仅支持原生币买入" }
+                        require(buy) { "历史 ABI 推断暂不支持卖出" }
+                        val inferredAmount = if (inner.amountNumerator != null && inner.amountDenominator != null)
+                            amount * inner.amountNumerator / inner.amountDenominator else amount
+                        require(inferredAmount > Z) { "推算的买入金额为零" }
                         val words = inner.roles.map {
                             when (it) {
                                 "token" -> token
                                 "wallet" -> addr(wallet)
-                                "amount" -> uint(amount)
+                                "amount" -> uint(inferredAmount)
                                 "min" -> uint(0)
                                 "deadline" -> uint(deadline)
                                 else -> it.removePrefix("keep:")
                             }
                         }
                         plan(call(requireNotNull(inner.signature), *words.toTypedArray()))
+                    }
+                    "catalog-tuple" -> {
+                        require(buy) { "历史 ABI 推断暂不支持卖出" }
+                        val inferredAmount = if (inner.amountNumerator != null && inner.amountDenominator != null)
+                            amount * inner.amountNumerator / inner.amountDenominator else amount
+                        require(inferredAmount > Z) { "推算的买入金额为零" }
+                        plan(call(requireNotNull(inner.signature), uint(32), addr(input), token, uint(inferredAmount),
+                            uint(0), uint(160), uint(0)))
                     }
                     else -> error("不支持的内盘")
                 }

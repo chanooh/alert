@@ -11,12 +11,12 @@ import org.web3j.crypto.TransactionEncoder
 import org.web3j.utils.Numeric
 import java.math.BigInteger
 
-internal enum class OrderStatus { STAGED, UNKNOWN, PENDING, CONFIRMED, REVERTED, REPLACED }
+internal enum class OrderStatus { STAGED, UNKNOWN, PENDING, CONFIRMED, REVERTED, REPLACED, NONCE_CONSUMED }
 internal data class TradeOrder(
     val chainId: Long, val hash: String, val raw: String, val wallet: String, val to: String, val data: String,
     val value: BigInteger, val nonce: BigInteger, val gas: BigInteger, val gasPrice: BigInteger,
     val action: String, val token: String, val createdAt: Long, val status: OrderStatus = OrderStatus.STAGED,
-    val replaces: String? = null
+    val replaces: String? = null, val priorityFee: BigInteger? = null
 ) {
     val terminal get() = status in setOf(OrderStatus.CONFIRMED, OrderStatus.REVERTED, OrderStatus.REPLACED)
     val uncertain get() = status in setOf(OrderStatus.STAGED, OrderStatus.UNKNOWN)
@@ -29,26 +29,40 @@ internal interface TradeOrders {
 
 internal interface TradeSigner {
     fun address(): String
-    fun sign(chain: Long, nonce: BigInteger, price: BigInteger, gas: BigInteger, target: String, value: BigInteger, data: String): String
+    fun sign(chain: Long, nonce: BigInteger, price: BigInteger, gas: BigInteger, target: String, value: BigInteger, data: String, priorityFee: BigInteger?): String
 }
 
 internal class VaultTradeSigner(private val vault: AndroidTradeVault) : TradeSigner {
     private fun <T> credentials(use: (Credentials) -> T): T = vault.withUnlockedKey { use(Credentials.create(ECKeyPair.create(it))) }
     override fun address(): String = credentials { it.address }
-    override fun sign(chain: Long, nonce: BigInteger, price: BigInteger, gas: BigInteger, target: String, value: BigInteger, data: String): String =
-        credentials { Numeric.toHexString(TransactionEncoder.signMessage(RawTransaction.createTransaction(nonce, price, gas, target, value, data), chain, it)) }
+    override fun sign(chain: Long, nonce: BigInteger, price: BigInteger, gas: BigInteger, target: String, value: BigInteger, data: String, priorityFee: BigInteger?): String =
+        credentials {
+            val tx = if (priorityFee == null) RawTransaction.createTransaction(nonce, price, gas, target, value, data)
+                else RawTransaction.createTransaction(chain, nonce, gas, target, value, data, priorityFee, price)
+            Numeric.toHexString(if (priorityFee == null) TransactionEncoder.signMessage(tx, chain, it) else TransactionEncoder.signMessage(tx, it))
+        }
 }
 
 internal class TradeExecution(
     private val chain: Long, private val rpc: EvmWalletRpc, private val signer: TradeSigner, private val orders: TradeOrders
 ) {
+    private val accountLock get() = accountLocks.computeIfAbsent("$chain:${wallet()}") { Any() }
+    private companion object { val accountLocks = java.util.concurrent.ConcurrentHashMap<String, Any>() }
     private val z = BigInteger.ZERO
     private fun wallet() = address(signer.address())
     private fun read(method: String, vararg args: Any) = rpc.rpc.call(method, JSONArray().also { arr -> args.forEach { arr.put(it) } })
     private fun qty(method: String, vararg args: Any) = rpc.number(method, JSONArray().also { arr -> args.forEach { arr.put(it) } })
-    private fun price(gasBps: Int): BigInteger {
+    private data class Fee(val max: BigInteger, val priority: BigInteger? = null)
+    private fun price(gasBps: Int): Fee {
         require(gasBps in 10000..25000)
-        return (qty("eth_gasPrice") * BigInteger.valueOf(gasBps.toLong()) + BigInteger.valueOf(9999)) / BigInteger.valueOf(10000)
+        fun scaled(n: BigInteger) = (n * BigInteger.valueOf(gasBps.toLong()) + BigInteger.valueOf(9999)) / BigInteger.valueOf(10000)
+        val block = runCatching { read("eth_getBlockByNumber", "latest", false) as? JSONObject }.getOrNull()
+        val base = block?.optString("baseFeePerGas")?.takeIf { it.isNotBlank() }?.let { runCatching { EvmRpcClient.quantity(it) }.getOrNull() }
+        if (base != null) {
+            val priority = runCatching { qty("eth_maxPriorityFeePerGas") }.getOrElse { qty("eth_gasPrice") / BigInteger.TEN }
+            return Fee(scaled(base * BigInteger.valueOf(2) + priority), scaled(priority))
+        }
+        return Fee(scaled(qty("eth_gasPrice")))
     }
 
     fun allowance(swap: Swap): BigInteger {
@@ -73,9 +87,9 @@ internal class TradeExecution(
         return submit(swap.target, swap.value, swap.data, if (buy) "buy" else "sell", token, gasBps)
     }
 
-    private fun submit(target: String, value: BigInteger, data: String, action: String, token: String, gasBps: Int, checkBoolean: Boolean = false): TradeOrder {
+    private fun submit(target: String, value: BigInteger, data: String, action: String, token: String, gasBps: Int, checkBoolean: Boolean = false): TradeOrder = synchronized(accountLock) {
         val wallet = wallet()
-        for (row in orders.all().filter { it.chainId == chain && it.wallet == wallet && it.uncertain }) {
+        for (row in orders.all().filter { it.chainId == chain && it.wallet == wallet && (it.uncertain || it.status == OrderStatus.PENDING) }) {
             check(!refresh(row).uncertain) { "上一笔交易结果未明，请先查看或重发该笔订单" }
         }
         val simulation = rpc.view(wallet, target, data, value)
@@ -86,14 +100,14 @@ internal class TradeExecution(
         val lastLocal = orders.all().filter { it.chainId == chain && it.wallet == wallet && it.status == OrderStatus.PENDING }.maxOfOrNull { it.nonce }
         val nonce = if (lastLocal != null) maxOf(lastLocal + BigInteger.ONE, pending) else pending
         val gas = estimate * BigInteger.valueOf(120) / BigInteger.valueOf(100)
-        return signAndSend(wallet, target, data, value, nonce, gas, price(gasBps), action, token)
+        signAndSend(wallet, target, data, value, nonce, gas, price(gasBps), action, token)
     }
 
     private fun signAndSend(wallet: String, target: String, data: String, value: BigInteger, nonce: BigInteger,
-                            gas: BigInteger, gasPrice: BigInteger, action: String, token: String, replaces: String? = null): TradeOrder {
-        require(gasPrice > z && gas > z && rpc.balance(wallet, NATIVE) >= value + gas * gasPrice) { "原生币不足以支付金额和 Gas" }
-        val raw = signer.sign(chain, nonce, gasPrice, gas, target, value, data)
-        val row = TradeOrder(chain, Hash.sha3(raw), raw, wallet, target, data, value, nonce, gas, gasPrice, action, token, System.currentTimeMillis(), replaces = replaces)
+                            gas: BigInteger, fee: Fee, action: String, token: String, replaces: String? = null): TradeOrder {
+        require(fee.max > z && (fee.priority == null || fee.priority in z..fee.max) && gas > z && rpc.balance(wallet, NATIVE) >= value + gas * fee.max) { "原生币不足以支付金额和 Gas" }
+        val raw = signer.sign(chain, nonce, fee.max, gas, target, value, data, fee.priority)
+        val row = TradeOrder(chain, Hash.sha3(raw), raw, wallet, target, data, value, nonce, gas, fee.max, action, token, System.currentTimeMillis(), replaces = replaces, priorityFee = fee.priority)
         orders.write(row)
         val sent = sendExisting(row)
         if (!sent.uncertain) return sent
@@ -118,7 +132,7 @@ internal class TradeExecution(
             if (tx != null) {
                 require(tx.optString("hash").equals(row.hash, true)) { "RPC 返回了不匹配的交易" }
                 OrderStatus.PENDING
-            } else if (qty("eth_getTransactionCount", row.wallet, "latest") > row.nonce) OrderStatus.REPLACED
+            } else if (qty("eth_getTransactionCount", row.wallet, "latest") > row.nonce) OrderStatus.NONCE_CONSUMED
             else OrderStatus.UNKNOWN
         }
         val next = row.copy(status = state)
@@ -126,9 +140,9 @@ internal class TradeExecution(
         return next
     }
 
-    fun retry(row: TradeOrder): TradeOrder {
+    fun retry(row: TradeOrder): TradeOrder = synchronized(accountLock) {
         val current = refresh(row)
-        return if (current.uncertain) sendExisting(current) else current
+        if (current.uncertain) sendExisting(current) else current
     }
 
     private fun sendExisting(row: TradeOrder): TradeOrder {
@@ -138,7 +152,7 @@ internal class TradeExecution(
         return next
     }
 
-    fun replace(row: TradeOrder, cancel: Boolean, gasBps: Int): TradeOrder {
+    fun replace(row: TradeOrder, cancel: Boolean, gasBps: Int): TradeOrder = synchronized(accountLock) {
         require(row.wallet == wallet())
         val current = refresh(row)
         require(current.status == OrderStatus.PENDING) { "只有 RPC 已确认待打包的订单才能加速或取消" }
@@ -147,8 +161,11 @@ internal class TradeExecution(
         val data = if (cancel) "0x" else row.data
         val value = if (cancel) z else row.value
         rpc.view(row.wallet, target, data, value)
-        val newPrice = maxOf(price(gasBps), row.gasPrice * BigInteger.valueOf(115) / BigInteger.valueOf(100) + BigInteger.ONE)
-        return signAndSend(row.wallet, target, data, value, row.nonce, if (cancel) BigInteger.valueOf(21000) else row.gas,
+        val networkFee = price(gasBps)
+        fun bump(n: BigInteger) = n * BigInteger.valueOf(115) / BigInteger.valueOf(100) + BigInteger.ONE
+        val priority = row.priorityFee?.let { maxOf(networkFee.priority ?: z, bump(it)) }
+        val newPrice = Fee(maxOf(networkFee.max, bump(row.gasPrice), priority ?: z), priority)
+        signAndSend(row.wallet, target, data, value, row.nonce, if (cancel) BigInteger.valueOf(21000) else row.gas,
             newPrice, if (cancel) "cancel" else "speedup", row.token, row.hash)
     }
 }
