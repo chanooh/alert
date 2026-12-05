@@ -103,7 +103,8 @@ internal class TradeCatalog(json: String) {
         val deadlineNames = setOf("deadline", "expiry", "expiration", "expiresat", "validuntil", "endtime")
         val tokenNames = setOf("token", "tokenaddress", "tokenout", "outputtoken", "coin")
         val recipientNames = setOf("receiver", "recipient", "to", "beneficiary")
-        val amountNames = setOf("amount", "amountin", "inputamount", "funds", "maxpayamount", "maximum", "budget", "ethamount")
-        val minimumNames = setOf("minout", "minimum", "minamountout", "minoutputamount", "mintokensout", "minamount", "minimumout")
+        val amountNames = setOf("amount", "amountin", "inputamount", "funds", "maxpayamount", "maxpairin", "maxtotalcost", "quotein", "usdcin", "maximum", "budget", "ethamount")
+        val minimumNames = setOf("minout", "minimum", "minamountout", "minoutputamount", "mintokensout", "minamount", "minimumout",
+            "amountoutmin", "mintoken", "mintokens", "minnet", "mineth", "minusdc", "minquote", "minarc", "mincollateral", "slippagelimit")
     }
 }

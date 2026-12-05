@@ -33,7 +33,7 @@ public class EvmRpcClientTest {
 
     @Test public void broadcastsExactSignedBytesAndDistinguishesUnknown() throws Exception {
         EvmRpcClient client = new EvmRpcClient(new URL("https://rpc.example"), (url, body, safe) -> {
-            assertFalse(safe);
+            assertTrue(safe);
             return jsonTransport(req -> {
                 assertEquals("eth_sendRawTransaction", req.getString("method"));
                 assertEquals("0x1234", req.getJSONArray("params").getString(0));

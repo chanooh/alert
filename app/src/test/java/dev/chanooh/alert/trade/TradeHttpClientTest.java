@@ -81,4 +81,21 @@ public class TradeHttpClientTest {
         assertEquals(429, response.status);
         assertEquals(1, count[0]);
     }
+
+    @Test public void signedBroadcastFailoverKeepsIdenticalPayload() throws Exception {
+        List<FakeConnection> attempts = new ArrayList<>();
+        TradeHttpClient client = new TradeHttpClient((url, proxy) -> {
+            FakeConnection connection = new FakeConnection(url) {
+                @Override public int getResponseCode() { return attempts.size() == 1 ? 503 : 200; }
+                @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
+            };
+            attempts.add(connection);
+            return connection;
+        });
+        byte[] body = "signed-transaction".getBytes(StandardCharsets.UTF_8);
+        assertEquals(200, client.execute(new URL("https://rpc.example"), "POST", body, null, true, null, null, null).status);
+        assertEquals(2, attempts.size());
+        assertArrayEquals(body, attempts.get(0).sent.toByteArray());
+        assertArrayEquals(body, attempts.get(1).sent.toByteArray());
+    }
 }

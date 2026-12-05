@@ -59,7 +59,7 @@ class TradeExecutionTest {
                 "eth_sendRawTransaction" -> {
                     val raw = args.getString(0)
                     val hash = Hash.sha3(raw)
-                    assertFalse(replay)
+                    assertTrue(replay)
                     assertNotNull(journal[hash])
                     payloads += raw
                     if (broadcastOffline) throw IOException("timeout")

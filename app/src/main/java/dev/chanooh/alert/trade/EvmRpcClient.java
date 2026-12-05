@@ -57,7 +57,8 @@ public final class EvmRpcClient {
     public BroadcastState broadcastSigned(String rawTransaction, String expectedHash) throws IOException {
         if (!hexBytes(rawTransaction, 1, 131072) || expectedHash == null || !expectedHash.matches("0x[0-9a-fA-F]{64}")) throw new IllegalArgumentException("Invalid signed transaction");
         try {
-            Object result = request("eth_sendRawTransaction", new JSONArray().put(rawTransaction), false);
+            // The payload is already signed and is identical on every route.
+            Object result = request("eth_sendRawTransaction", new JSONArray().put(rawTransaction), true);
             if (!(result instanceof String) || !expectedHash.equalsIgnoreCase((String) result)) throw new IOException("RPC returned an unexpected transaction hash");
             return BroadcastState.ACCEPTED;
         } catch (RpcException error) {
