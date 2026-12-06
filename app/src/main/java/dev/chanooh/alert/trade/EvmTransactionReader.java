@@ -38,7 +38,7 @@ public final class EvmTransactionReader {
         JSONObject tx = (JSONObject) txValue;
         if (!hash.equalsIgnoreCase(tx.optString("hash", ""))) throw new IOException("RPC returned a different transaction");
         JSONObject receipt = (JSONObject) receiptValue;
-        EvmTransactionDigest digest = EvmTransactionDigest.parse(tx, receipt, wallet == null ? tx.optString("from", "") : wallet);
+        EvmTransactionDigest digest = EvmTransactionDigest.parse(tx, receipt, wallet == null ? tx.optString("from", "") : wallet, chainId);
         return new Snapshot(tx, receipt, digest);
     }
 }

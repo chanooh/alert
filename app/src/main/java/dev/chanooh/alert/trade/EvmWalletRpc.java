@@ -22,7 +22,9 @@ final class EvmWalletRpc {
     static final class Token {
         final String symbol;
         final int decimals;
-        Token(String symbol, int decimals) { this.symbol = symbol; this.decimals = decimals; }
+        final String name;
+        Token(String symbol, int decimals) { this(symbol, decimals, ""); }
+        Token(String symbol, int decimals, String name) { this.symbol = symbol; this.decimals = decimals; this.name = name; }
     }
 
     String view(String from, String to, String data, BigInteger value) throws IOException {
@@ -53,7 +55,10 @@ final class EvmWalletRpc {
         String symbol = "";
         try { symbol = EvmAbi.text(view(null, key, EvmAbi.call("symbol()"), BigInteger.ZERO)); }
         catch (IOException ignored) { }
-        Token token = new Token(symbol, decimals);
+        String name = "";
+        try { name = EvmAbi.text(view(null, key, EvmAbi.call("name()"), BigInteger.ZERO)); }
+        catch (IOException ignored) { }
+        Token token = new Token(symbol, decimals, name);
         if (tokens.size() < 1024) tokens.put(key, token);
         return token;
     }

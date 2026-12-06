@@ -17,6 +17,17 @@ import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun selectTargetToken(chainId: Long, explicitToken: String, digest: EvmTransactionDigest?): String? {
+    explicitToken.takeIf(String::isNotBlank)?.let { return EvmAbi.address(it) }
+    val row = digest ?: return null
+    val positives = row.tokenFlows.entries.filter { it.value.signum() > 0 }.map { it.key }
+    val negatives = row.tokenFlows.entries.filter { it.value.signum() < 0 }.map { it.key }
+    return positives.firstOrNull { !EvmChainAssets.isQuoteToken(chainId, it) }
+        ?: negatives.firstOrNull { !EvmChainAssets.isQuoteToken(chainId, it) }
+        ?: positives.firstOrNull()
+        ?: negatives.firstOrNull()
+}
+
 internal data class TradeInput(val chain: Long?, val tx: String, val token: String, val owner: String) {
     companion object {
         fun alert(item: AlertHistoryItem): TradeInput? {
@@ -28,21 +39,35 @@ internal data class TradeInput(val chain: Long?, val tx: String, val token: Stri
             val hash = entities.filter { it.kind == ExtractedEntityKind.EVM_TX }.map { it.value.lowercase() }.distinct().singleOrNull().orEmpty()
             val ca = Regex("(?im)^(?:CA|Token CA|资产|代币合约)\\s*[:：]?\\s*(0x[0-9a-f]{40})\\b")
                 .find(message)?.groupValues?.get(1).orEmpty()
+            val owner = Regex("(?im)^付款钱包\\s*[:：]?\\s*(0x[0-9a-f]{40})\\b")
+                .find(message)?.groupValues?.get(1).orEmpty()
             if (hash.isEmpty() && ca.isEmpty()) return null
-            val explorers = mapOf("bscscan.com" to 56L, "basescan.org" to 8453L, "etherscan.io" to 1L,
-                "arbiscan.io" to 42161L, "hyperevmscan.io" to 999L, "snowscan.xyz" to 43114L)
-            val chain = entities.filter { it.kind == ExtractedEntityKind.URL }.mapNotNull { entity ->
-                val host = runCatching { java.net.URI(entity.value).host?.lowercase()?.removePrefix("www.") }.getOrNull()
-                explorers[host]
-            }.distinct().singleOrNull()
-            return TradeInput(chain, hash, ca, "")
+            val urlChain = entities.filter { it.kind == ExtractedEntityKind.URL }
+                .mapNotNull { EvmChainAssets.chainIdFromExplorerUrl(it.value) }
+                .distinct().singleOrNull()
+            val headerChain = message.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                ?.split(" · ")?.takeIf { it.size >= 2 }?.firstOrNull()
+                ?.let(EvmChainAssets::chainIdFromName)
+            val chain = urlChain ?: headerChain
+            return TradeInput(chain, hash, ca, owner)
         }
     }
 }
 
 internal data class TradeAnalysis(
-    val profile: TradeChainProfile, val token: String?, val digest: EvmTransactionDigest?, val inner: Market?,
-    val flows: List<String> = emptyList(), val signatures: List<String> = emptyList()
+    val profile: TradeChainProfile,
+    val token: String?,
+    val digest: EvmTransactionDigest?,
+    val inner: Market?,
+    val flows: List<String> = emptyList(),
+    val signatures: List<String> = emptyList(),
+    val tokenSymbol: String = "",
+    val tokenName: String = "",
+    val outSummary: String? = null,
+    val inSummary: String? = null,
+    val walletTokenBalance: String? = null,
+    val myTokenBalance: String? = null,
+    val note: String? = null
 )
 internal data class UsableQuote(val swap: Swap, val assetLabel: String, val receiptLabel: String, val approval: Boolean,
     val minimumLabel: String, val options: List<Pair<String, String>>)
@@ -100,22 +125,102 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         val digest = input.tx.takeIf(String::isNotBlank)?.let { hash ->
             TradePrefetch.resolve(getApplication(), profile, hash, input.owner, rpc)
         }
-        val token = input.token.takeIf(String::isNotBlank)?.let(EvmAbi::address) ?: digest?.let { row ->
-            row.tokenFlows.filterValues { it.signum() > 0 }.keys.singleOrNull()
-                ?: if (row.tokenFlows.values.none { it.signum() > 0 }) row.tokenFlows.filterValues { it.signum() < 0 }.keys.singleOrNull() else null
-        }
+        val token = selectTargetToken(profile.id, input.token, digest)
         val inner = token?.let { TradeRoutes(rpc, profile.id).inner(it, digest) ?: digest?.let { row ->
             runCatching { catalog.infer(it, row) }.getOrNull() ?: StaticBuyInference.discover(it, row, rpc)
         } }
-        val flows = digest?.tokenFlows?.entries?.take(8)?.map { (addr, units) ->
-            val flow = if (units.signum() > 0) "收到" else "支出"
-            val formatted = runCatching { label(units.abs(), rpc.token(addr)) }.getOrNull()
-            "$flow ${formatted ?: "${units.abs()} 原子单位"} · ${addr.take(8)}…${addr.takeLast(4)}"
-        }.orEmpty()
-        val signatures = digest?.selector?.takeIf(String::isNotBlank)?.let {
+        val tokenMeta = token?.let { addr ->
+            runCatching { rpc.token(addr) }.getOrElse {
+                EvmChainAssets.knownToken(profile.id, addr)?.let { m -> EvmWalletRpc.Token(m.symbol, m.decimals) }
+            }
+        }
+        val flows = buildList {
+            if (digest != null && digest.success) {
+                if (digest.nativeOutflow.signum() > 0) {
+                    val est = if (digest.nativeOutflowEstimated) "~" else ""
+                    add("支出 $est${TokenAmounts.format(digest.nativeOutflow, profile.decimals)} ${profile.symbol}")
+                }
+                if (digest.nativeInflow.signum() > 0) {
+                    val est = if (digest.nativeInflowEstimated) "~" else ""
+                    add("收到 $est${TokenAmounts.format(digest.nativeInflow, profile.decimals)} ${profile.symbol}")
+                }
+                digest.tokenFlows.entries.take(8).forEach { (addr, units) ->
+                    val flow = if (units.signum() > 0) "收到" else "支出"
+                    val meta = if (addr == token) tokenMeta else runCatching { rpc.token(addr) }.getOrElse {
+                        EvmChainAssets.knownToken(profile.id, addr)?.let { m -> EvmWalletRpc.Token(m.symbol, m.decimals) }
+                    }
+                    val formatted = meta?.let { label(units.abs(), it) }
+                    add("$flow ${formatted ?: "${units.abs()} 原子单位"} · ${addr.take(8)}…${addr.takeLast(4)}")
+                }
+            }
+        }
+        val outSummary = digest?.takeIf { it.success }?.let { row ->
+            if (row.nativeOutflow.signum() > 0) {
+                val est = if (row.nativeOutflowEstimated) "~" else ""
+                "$est${TokenAmounts.format(row.nativeOutflow, profile.decimals)} ${profile.symbol}"
+            } else {
+                val negs = row.tokenFlows.entries.filter { it.value.signum() < 0 }
+                val primary = negs.firstOrNull { it.key == token } ?: negs.firstOrNull()
+                primary?.let { (addr, amt) ->
+                    val meta = if (addr == token) tokenMeta else runCatching { rpc.token(addr) }.getOrElse {
+                        EvmChainAssets.knownToken(profile.id, addr)?.let { m -> EvmWalletRpc.Token(m.symbol, m.decimals) }
+                    }
+                    meta?.let { label(amt.abs(), it) } ?: "${amt.abs()} 原子单位"
+                }
+            }
+        }
+        val inSummary = digest?.takeIf { it.success }?.let { row ->
+            val poss = row.tokenFlows.entries.filter { it.value.signum() > 0 }
+            val primary = poss.firstOrNull { it.key == token } ?: poss.firstOrNull()
+            if (primary != null) {
+                val meta = if (primary.key == token) tokenMeta else runCatching { rpc.token(primary.key) }.getOrElse {
+                    EvmChainAssets.knownToken(profile.id, primary.key)?.let { m -> EvmWalletRpc.Token(m.symbol, m.decimals) }
+                }
+                meta?.let { label(primary.value.abs(), it) } ?: "${primary.value.abs()} 原子单位"
+            } else if (row.nativeInflow.signum() > 0) {
+                val est = if (row.nativeInflowEstimated) "~" else ""
+                "$est${TokenAmounts.format(row.nativeInflow, profile.decimals)} ${profile.symbol}"
+            } else null
+        }
+        val walletTokenBalance = if (token != null && tokenMeta != null && digest?.wallet?.isNotBlank() == true) {
+            runCatching { label(rpc.balance(digest.wallet, token), tokenMeta) }.getOrNull()
+        } else null
+        val myTokenBalance = if (token != null && tokenMeta != null && vault.isUnlocked()) {
+            runCatching { label(rpc.balance(signer.address(), token), tokenMeta) }.getOrNull()
+        } else null
+        val rawSignatures = digest?.selector?.takeIf(String::isNotBlank)?.let {
             runCatching { catalog.matchingSignatures(it) }.getOrDefault(emptyList())
         }.orEmpty()
-        return TradeAnalysis(profile, token, digest, inner, flows, signatures).also {
+        val suppressNoisyAbi = digest != null && (digest.hasSwapEvent || (outSummary != null && inSummary != null))
+        val signatures = if (suppressNoisyAbi) emptyList() else rawSignatures
+        val note = digest?.let { row ->
+            listOfNotNull(
+                if (!row.success) "交易执行失败" else null,
+                when (row.nativeInflowSource) {
+                    "v4" -> "原生币流入来自 V4 Swap 事件"
+                    "okx" -> "原生币流入来自 OKX 路由事件"
+                    "unwrap" -> "原生币流入为解包估算，未核实最终收款方"
+                    else -> null
+                },
+                if (row.nativeOutflow.signum() > 0 && row.nativeOutflowEstimated) "原生币为交易附带金额，未扣退款" else null
+            ).joinToString(" · ").ifBlank { null }
+        }
+        return TradeAnalysis(
+            profile = profile,
+            token = token,
+            digest = digest,
+            inner = inner,
+            flows = flows,
+            signatures = signatures,
+            tokenSymbol = tokenMeta?.symbol?.ifBlank { EvmChainAssets.knownTokenSymbol(profile.id, token).orEmpty() }
+                ?: EvmChainAssets.knownTokenSymbol(profile.id, token).orEmpty(),
+            tokenName = tokenMeta?.name.orEmpty(),
+            outSummary = outSummary,
+            inSummary = inSummary,
+            walletTokenBalance = walletTokenBalance,
+            myTokenBalance = myTokenBalance,
+            note = note
+        ).also {
             if (key.tx.isNotBlank()) synchronized(analyses) { analyses[key] = android.os.SystemClock.elapsedRealtime() to it }
         }
     }

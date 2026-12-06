@@ -55,6 +55,6 @@ internal class TradeSnapshotStore(context: Context) : SQLiteOpenHelper(context.a
         }
         val tx = JSONObject(fields[2]); val receipt = JSONObject(fields[3])
         if (SnapshotAnchor.fields(tx, receipt) != (fields[0] to fields[1]) || !tx.optString("hash").equals(hash, true)) return null
-        return EvmTransactionDigest.parse(tx, receipt, owner.ifBlank { tx.optString("from") })
+        return EvmTransactionDigest.parse(tx, receipt, owner.ifBlank { tx.optString("from") }, chain)
     }
 }

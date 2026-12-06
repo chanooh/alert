@@ -8,7 +8,8 @@ import dev.chanooh.alert.trade.EvmAbi.*
 internal class TradeCatalog(json: String) {
     private data class Entry(val signature: String, val types: List<String>, val names: List<Set<String>>)
     private val catalog = JSONObject(json).getJSONArray("entries").objects()
-    private val signatures = catalog.map { it.getString("signature") }.distinct().groupBy { call(it).take(10) }
+    private val signatures = (catalog.map { it.getString("signature") } + extraRecognitionSignatures)
+        .distinct().groupBy { call(it).take(10) }
     private val entries: Map<String, List<Entry>> = catalog.mapNotNull { row ->
         val sig = row.getString("signature")
         if (!sig.matches(Regex("(?i)(buy|buyExactIn|buyExactInWithRecipient|buyExactNative|buyTokens|buyWithQuote|buyTokenAMAP|buyByBudget|purchaseTokenAMAP|buyEth|buyToken|purchase|buyExactETH|swapExactInput)\\((?:address|uint(?:[0-9]+)?|bool|bytes32)(?:,(?:address|uint(?:[0-9]+)?|bool|bytes32))*\\)")))
@@ -106,5 +107,21 @@ internal class TradeCatalog(json: String) {
         val amountNames = setOf("amount", "amountin", "inputamount", "funds", "maxpayamount", "maxpairin", "maxtotalcost", "quotein", "usdcin", "maximum", "budget", "ethamount")
         val minimumNames = setOf("minout", "minimum", "minamountout", "minoutputamount", "mintokensout", "minamount", "minimumout",
             "amountoutmin", "mintoken", "mintokens", "minnet", "mineth", "minusdc", "minquote", "minarc", "mincollateral", "slippagelimit")
+        val extraRecognitionSignatures = listOf(
+            "depositNative(address,bytes32)",
+            "depositErc20(address,address,uint256,bytes32)",
+            "depositErc20(address,address,bytes32)",
+            "depositERC20(address,address,uint256,bytes32)",
+            "depositERC20(address,address,bytes32)",
+            "execute(bytes,bytes[],uint256)",
+            "execute(bytes,bytes[])",
+            "multicall(uint256,bytes[])",
+            "multicall(bytes[])",
+            "claim(address)",
+            "contribute()",
+            "contribute(uint256)",
+            "stake(uint256)",
+            "stake()"
+        )
     }
 }
