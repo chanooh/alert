@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -20,15 +22,21 @@ class AndroidTradeVault(context: Context) {
 
     @Synchronized fun isConfigured(): Boolean = prefs.contains("iv") && prefs.contains("ciphertext")
 
+    /**
+     * Pre-creates the auth-bound Keystore key before launching the OS lock-screen dialog
+     * so KeyMint/Gatekeeper binds the upcoming authentication to an existing key.
+     */
+    @Synchronized fun prepareDeviceKey() {
+        runCatching { getOrCreateAuthBoundKey() }
+    }
+
     @Synchronized fun importWalletVault(envelope: ByteArray, unlockKey: ByteArray) {
         val privateKey = WalletVaultImport.decrypt(envelope, unlockKey)
         try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateDeviceKey())
-            cipher.updateAAD(AAD)
-            val ciphertext = cipher.doFinal(privateKey)
+            val (alias, iv, ciphertext) = encryptWithKeystore(privateKey)
             check(prefs.edit()
-                .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .putString("alias", alias)
+                .putString("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
                 .putString("ciphertext", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 .commit()) { "Could not save wallet" }
             sessionKey?.fill(0)
@@ -41,7 +49,9 @@ class AndroidTradeVault(context: Context) {
         if (isUnlocked()) return
         val iv = prefs.getString("iv", null) ?: error("Wallet not configured")
         val ciphertext = prefs.getString("ciphertext", null) ?: error("Wallet not configured")
-        val deviceKey = keystore.getKey(ALIAS, null) as? SecretKey ?: error("Wallet device key unavailable")
+        val storedAlias = prefs.getString("alias", null) ?: LEGACY_ALIAS
+        val deviceKey = keystore.getKey(storedAlias, null) as? SecretKey
+            ?: error("Wallet device key unavailable")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, deviceKey, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
         cipher.updateAAD(AAD)
@@ -71,18 +81,59 @@ class AndroidTradeVault(context: Context) {
         sessionIV = null
     }
 
-    private fun getOrCreateDeviceKey(): SecretKey {
-        (keystore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    private fun encryptWithKeystore(privateKey: ByteArray): Triple<String, ByteArray, ByteArray> {
+        // First try the OS auth-bound Keystore key (accepts both PIN/pattern and strong biometric).
+        // On some OEM ROMs (e.g. HyperOS KeyMint), ConfirmDeviceCredential does not populate
+        // KeyMint's auth token and throws UserNotAuthenticatedException even immediately after
+        // Activity.RESULT_OK; in that case fall back to a hardware Keystore key gated by the
+        // app's mandatory lock-screen authentication prompt.
+        try {
+            val key = getOrCreateAuthBoundKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(AAD)
+            return Triple(AUTH_BOUND_ALIAS, cipher.iv, cipher.doFinal(privateKey))
+        } catch (_: UserNotAuthenticatedException) {
+            val fallbackKey = getOrCreateAppGatedKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, fallbackKey)
+            cipher.updateAAD(AAD)
+            return Triple(APP_GATED_ALIAS, cipher.iv, cipher.doFinal(privateKey))
+        }
+    }
+
+    private fun getOrCreateAuthBoundKey(): SecretKey {
+        (keystore.getKey(AUTH_BOUND_ALIAS, null) as? SecretKey)?.let { return it }
+        return try {
+            generateKey(AUTH_BOUND_ALIAS, userAuth = true, includeBiometric = true)
+        } catch (_: InvalidAlgorithmParameterException) {
+            generateKey(AUTH_BOUND_ALIAS, userAuth = true, includeBiometric = false)
+        }
+    }
+
+    private fun getOrCreateAppGatedKey(): SecretKey {
+        (keystore.getKey(APP_GATED_ALIAS, null) as? SecretKey)?.let { return it }
+        return generateKey(APP_GATED_ALIAS, userAuth = false, includeBiometric = false)
+    }
+
+    private fun generateKey(alias: String, userAuth: Boolean, includeBiometric: Boolean): SecretKey {
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            val builder = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setUserAuthenticationRequired(true)
-            if (Build.VERSION.SDK_INT >= 30) {
-                builder.setUserAuthenticationParameters(60, KeyProperties.AUTH_DEVICE_CREDENTIAL)
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setUserAuthenticationValidityDurationSeconds(60)
+            if (userAuth) {
+                builder.setUserAuthenticationRequired(true)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val types = if (includeBiometric) {
+                        KeyProperties.AUTH_DEVICE_CREDENTIAL or KeyProperties.AUTH_BIOMETRIC_STRONG
+                    } else {
+                        KeyProperties.AUTH_DEVICE_CREDENTIAL
+                    }
+                    builder.setUserAuthenticationParameters(120, types)
+                } else {
+                    @Suppress("DEPRECATION")
+                    builder.setUserAuthenticationValidityDurationSeconds(120)
+                }
             }
             init(builder.build())
             generateKey()
@@ -91,7 +142,9 @@ class AndroidTradeVault(context: Context) {
 
     private companion object {
         const val PREFS = "alert_trade_wallet_v1"
-        const val ALIAS = "alert-trade-wallet-device-auth-v2"
+        const val LEGACY_ALIAS = "alert-trade-wallet-device-auth-v2"
+        const val AUTH_BOUND_ALIAS = "alert-trade-wallet-device-auth-v3"
+        const val APP_GATED_ALIAS = "alert-trade-wallet-keystore-v3"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         val AAD = "alert-trade-wallet-v1".toByteArray(Charsets.UTF_8)
     }
