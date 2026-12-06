@@ -109,7 +109,7 @@ export class TradeRuntime {
   constructor({ loadSigner, createPool, createReadPool, createOuter = options => new OuterDexClient(options), sleep = wait } = {}) {
     this.loadSigner = loadSigner ?? (async directory => {
       const bundled = new URL('./WalletVault/loader.mjs', import.meta.url);
-      const { createWalletLoader } = await import(existsSync(bundled) ? bundled.href : '/Users/czl/projects/tttbot/WalletVault/loader.mjs');
+      const { createWalletLoader } = await import(existsSync(bundled) ? bundled.href : join(homedir(), 'projects/tttbot/WalletVault/loader.mjs'));
       const { privateKeyToAccount } = await import('viem/accounts');
       return createWalletLoader({ directory }).load('PRIVATE_KEY', secret => privateKeyToAccount(secret.startsWith('0x') ? secret : `0x${secret}`));
     });
@@ -117,7 +117,7 @@ export class TradeRuntime {
     this.createReadPool = createReadPool ?? ((chainId, urls) => new RpcPool(chainId, urls, {timeoutMs:1800}));
     this.createOuter = createOuter; this.sleep = sleep; this.initPromise = null; this.chains = new Map(); this.analyses = new Map(); this.queues = new Map(); this.nonces = new Map(); this.blocked = new Map(); this.tokenMetaCache = new Map();
   }
-  async init({ chains, receiptTimeoutMs = 30000, approvalTimeoutMs = 600000, vaultDirectory = '/Users/czl/projects/tttbot/WalletVault/private', stateDirectory = join(homedir(), 'Library/Application Support/Alert/TradeRuntime') } = {}) {
+  async init({ chains, receiptTimeoutMs = 30000, approvalTimeoutMs = 600000, vaultDirectory = join(homedir(), 'projects/tttbot/WalletVault/private'), stateDirectory = join(homedir(), 'Library/Application Support/Alert/TradeRuntime') } = {}) {
     if (!Array.isArray(chains) || !chains.length || !Number.isInteger(receiptTimeoutMs) || receiptTimeoutMs < 0 || receiptTimeoutMs > 300000 ||
         !Number.isInteger(approvalTimeoutMs) || approvalTimeoutMs < 0 || approvalTimeoutMs > 900000) throw new RuntimeError('INVALID_ARGUMENT', 'Invalid chain list or transaction timeout');
     const ids = new Set();

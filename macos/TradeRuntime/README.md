@@ -22,7 +22,7 @@ Alert 在收到结构化 EVM 交易通知后预解析。点击快捷金额后，
 - 广播未知时保留原签名，不自动重签。查询同一签名，确认或过期后才可继续。持仓卖出比例基于交易所用的关联代币账户（ATA），不自动归集其他代币账户。
 
 ```sh
-cd /Users/czl/Documents/ChatGPT/alert/macos/TradeRuntime
+cd macos/TradeRuntime
 npm ci --ignore-scripts
 npm test
 cd ..

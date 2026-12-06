@@ -1,9 +1,10 @@
 import { readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
 // Offline build tool: parse local files as data, never import project modules.
-const root=resolve(process.argv[2] ?? '/Users/czl/projects/tttbot');
+const root=resolve(process.argv[2] ?? join(homedir(), 'projects/tttbot'));
 const runtime=resolve(import.meta.dirname,'../TradeRuntime');
 const { parse }=createRequire(join(root,'package.json'))('acorn');
 const { FunctionFragment }=createRequire(join(runtime,'package.json'))('ethers');

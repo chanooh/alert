@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -16,7 +17,7 @@ import { decodeCatalog } from './signature-catalog.mjs';
 import { parseUnitsExact, formatUnitsExact, minimumAfterSlippage } from './units.mjs';
 import { NativeV2Client, routerABI } from './native-v2.mjs';
 const store = new URL('./WalletVault/store.mjs', import.meta.url);
-const { initialize, writeVault } = await import(existsSync(store) ? store.href : '/Users/czl/projects/tttbot/WalletVault/store.mjs');
+const { initialize, writeVault } = await import(existsSync(store) ? store.href : join(homedir(), 'projects/tttbot/WalletVault/store.mjs'));
 
 const signer = privateKeyToAccount(`0x${'00'.repeat(31)}01`); // Public test key, never funded.
 const account = signer.address.toLowerCase(), source = `0x${'11'.repeat(20)}`, source2 = `0x${'22'.repeat(20)}`;
