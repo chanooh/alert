@@ -9,8 +9,10 @@ import { quoteReads } from './quote-reads.mjs';
 const registry = {
   1: { name:'Uniswap V2', factory:'0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f', router:'0x7a250d5630b4cf539739df2c5dacb4c659f2488d', bridges:['0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'] },
   56: { name:'PancakeSwap V2', factory:'0xca143ce32fe78f1f7019d7d551a6402fc5350c73', router:'0x10ed43c718714eb63d5aa57b78b54704e256024e', bridges:['0x55d398326f99059ff775485246999027b3197955'] },
+  999: { name:'HyperSwap V2', factory:'0x724412c00059bf7d6ee7d4a1d0d5cd4de3ea1c48', router:'0xb4a9c4e6ea8e2191d2fa5b380452a634fb21240a', bridges:['0xb88339cb7199b77e23db6e890353e22632ba630f'] },
   8453: { name:'Uniswap V2', factory:'0x8909dc15e40173ff4699343b6eb8132c65e18ec6', router:'0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24', bridges:['0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'] },
-  42161: { name:'Uniswap V2', factory:'0xf1d7cc64fb4452f05c498126312ebe29f30fbcf9', router:'0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24', bridges:['0xaf88d065e77c8cc2239327c5edb3a432268e5831'] }
+  42161: { name:'Uniswap V2', factory:'0xf1d7cc64fb4452f05c498126312ebe29f30fbcf9', router:'0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24', bridges:['0xaf88d065e77c8cc2239327c5edb3a432268e5831'] },
+  43114: { name:'Uniswap V2', factory:'0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c', router:'0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24', bridges:['0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e'] }
 };
 export const routerABI=new Interface([
   'function factory() view returns(address)', 'function WETH() view returns(address)',

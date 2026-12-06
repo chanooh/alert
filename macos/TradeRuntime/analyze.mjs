@@ -138,21 +138,38 @@ export async function analyzeTransaction(pool, { chainId, txHash, token: candida
       plan = {kind:'asciienv', to, token, payment, spender:to};
     }
   } else {
-    let classic = null, flap = null;
+    let classic = null, flap = null, openFourDirect = null;
     try { classic = await fourPlan(pool,{chainId,logs:receipt.logs,token,from,transfers,value}); }
     catch (error) { reasons.push(error.message); }
     try { if(!classic) flap=flapPlan({chainId,logs:receipt.logs,token,from,transfers,value}); }
     catch(error) {reasons.push(error.message);}
-    const established=classic??flap;
-    let inferred = established ? {method:classic?'Four.meme AMAP':'Flap swapExactInput',sourceAmount:(established.payment.kind==='native'?value:-(transfers.get(established.payment.token)??0n)).toString(),payment:established.payment,plan:established,evidence:classic?['fourclassic-purchase-event','helper-manager-and-curve-verified']:['flap-portal-purchase-event']} :
-      await inferGeneric(pool, { tx, receipt, txHash, token, code, storage, sampleTxHashes });
+    if(!classic&&!flap&&chainId===56&&token) {
+      openFourDirect=openFourEventPlan({logs:receipt.logs,token,from,txFrom,to,transfers,value});
+    }
+    const established=classic??flap??openFourDirect;
+    let inferred = established ? {
+      method: classic ? 'Four.meme AMAP' : flap ? 'Flap swapExactInput' : 'OpenFour buyByBudget (proxy bypass)',
+      sourceAmount: openFourDirect ? openFourDirect.sourceAmount : (established.payment.kind==='native'?value:-(transfers.get(established.payment.token)??0n)).toString(),
+      payment: established.payment,
+      plan: openFourDirect ? openFourDirect.plan : established,
+      evidence: classic ? ['fourclassic-purchase-event','helper-manager-and-curve-verified']
+        : flap ? ['flap-portal-purchase-event']
+        : ['openfour-trade-event','proxy-entry-bypassed']
+    } : await inferGeneric(pool, { tx, receipt, txHash, token, code, storage, sampleTxHashes });
     if (!inferred) inferred = await inferCatalogPlan(pool,{matches:catalogMatches,tx,token,from,txFrom,transfers});
     if (!inferred) {
       if (!sampleTxHashes.length) sampleTxHashes = await nearbySamples(pool, tx, txHash);
       inferred = await inferStaticWords(pool, { tx, receipt, txHash, token, code, storage, sampleTxHashes });
     }
+    if (!inferred && allowLaunchSearch && reasons.length === 0 && token && !receipt.logs?.some(log => SWAPS.has(log.topics?.[0]?.toLowerCase()))) {
+      const bypassed = await findProxyBypassBuy(pool, { chainId, tx, receipt, txHash, token, to, from });
+      if (bypassed) return { public: { ...bypassed.public, sourceTxHash: txHash.toLowerCase(), sourceFrom: txFrom,
+        sourceReference: 'proxy-bypass-ordinary-buy', monitoredWallet: wallet ?? from,
+        evidence: [...bypassed.public.evidence, `proxy-source:${txHash.toLowerCase()}`, `direct-buy-source:${bypassed.public.sourceTxHash}`, 'proxy-entry-bypassed'] },
+        plan: bypassed.plan };
+    }
     if (inferred) {
-      protocol = classic ? 'fourclassic' : flap ? 'flap' : inferred.plan.kind==='catalog-inferred' ? 'historical-abi-inference' : 'inferred-buy'; method = inferred.method; payment = inferred.payment; plan = inferred.plan; sourceAmount = inferred.sourceAmount;
+      protocol = classic ? 'fourclassic' : flap ? 'flap' : openFourDirect ? 'openfour' : inferred.plan.kind==='catalog-inferred' ? 'historical-abi-inference' : 'inferred-buy'; method = inferred.method; payment = inferred.payment; plan = inferred.plan; sourceAmount = inferred.sourceAmount;
       evidence.push(...inferred.evidence);
     } else reasons.push('No verified adapter or sufficiently established reconstruction for this entry and selector');
   }
@@ -392,6 +409,59 @@ async function findOrdinaryBuy(pool, { chainId, tx, txHash, token }) {
       if (++inspected > 4) return null;
       try {
         const result = await analyzeTransaction(pool, { chainId, txHash:candidate.hash, token, allowLaunchSearch:false });
+        if (result.public.canExecute && result.plan) return result;
+      } catch { /* Try another bounded candidate. */ }
+    }
+  }
+  return null;
+}
+
+function openFourEventPlan({ logs, token, from, txFrom, to, transfers, value }) {
+  const events = [];
+  for (const log of logs ?? []) {
+    if (norm(log.address) !== FOUR_CORE) continue;
+    try { const ev = four.parseLog(log); if (ev?.name === 'TradeExecuted') events.push(ev); } catch {}
+  }
+  const actors = new Set([from, txFrom, to].filter(Boolean));
+  const matching = events.filter(e => norm(e.args.token) === token && e.args.isBuy && actors.has(norm(e.args.trader)));
+  if (matching.length !== 1) return null;
+  const quote = norm(matching[0].args.quoteAsset);
+  const amount = matching[0].args.traderQuoteAmount;
+  if (amount <= 0n) return null;
+  let payment = null;
+  if (quote === WBNB && (value > 0n || (transfers.get(WBNB) ?? 0n) < 0n)) {
+    payment = { kind: 'native', token: null, decimals: 18 };
+  } else if (quote !== ZERO && quote !== token && (transfers.get(quote) ?? 0n) < 0n) {
+    payment = { kind: 'erc20', token: quote, decimals: null };
+  }
+  if (!payment) return null;
+  return { sourceAmount: amount.toString(), payment, plan: { kind: 'openfour', to: FOUR_CORE, token, payment, spender: FOUR_CORE } };
+}
+
+async function findProxyBypassBuy(pool, { chainId, tx, receipt, txHash, token, to, from }) {
+  let number;
+  try { number = BigInt(tx.blockNumber); } catch { return null; }
+  // Identify non-router contracts that transferred the target token in this transaction (likely the real launchpad).
+  const senders = new Set();
+  for (const log of receipt.logs ?? []) {
+    if (log.topics?.length !== 3 || log.topics[0].toLowerCase() !== TRANSFER || norm(log.address) !== token) continue;
+    const sender = topicAddress(log.topics[1]);
+    if (sender && sender !== ZERO && sender !== to && sender !== from) senders.add(sender);
+  }
+  if (!senders.size) return null;
+  let inspected = 0;
+  for (const blockNumber of [number, number > 0n ? number - 1n : number, number + 1n]) {
+    let block;
+    try { block = await pool.call('eth_getBlockByNumber', [`0x${blockNumber.toString(16)}`, true]); } catch { continue; }
+    for (const candidate of block?.transactions ?? []) {
+      const target = candidate?.to?.toLowerCase();
+      const input = candidate?.input ?? candidate?.data ?? '';
+      if (typeof candidate !== 'object' || !target || !senders.has(target) ||
+          !/^0x[0-9a-fA-F]{64}$/.test(candidate.hash ?? '') || candidate.hash.toLowerCase() === txHash.toLowerCase() ||
+          CREATE_BUY_SELECTORS.has(input.slice(0, 10).toLowerCase())) continue;
+      if (++inspected > 4) return null;
+      try {
+        const result = await analyzeTransaction(pool, { chainId, txHash: candidate.hash, token, allowLaunchSearch: false });
         if (result.public.canExecute && result.plan) return result;
       } catch { /* Try another bounded candidate. */ }
     }
