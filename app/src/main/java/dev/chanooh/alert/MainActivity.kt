@@ -66,6 +66,7 @@ import dev.chanooh.alert.alarm.UrgentAlertService
 import dev.chanooh.alert.alert.ActiveAlertStore
 import dev.chanooh.alert.alert.AlertHistoryItem
 import dev.chanooh.alert.alert.AlertHistoryStore
+import dev.chanooh.alert.alert.AlertSummaryDigest
 import dev.chanooh.alert.alert.AlertTextParser
 import dev.chanooh.alert.alert.InboxFilter
 import dev.chanooh.alert.alert.matchesCleanupPreset
@@ -184,9 +185,22 @@ private fun AlertHome(
     val filteredHistory = remember(history, selectedFilter, searchQuery) {
         AlertTextParser.filterHistory(history, selectedFilter, searchQuery)
     }
+    val foldedEntries = remember(filteredHistory) {
+        AlertSummaryDigest.foldInboxItems(filteredHistory)
+    }
+    val allFoldedByKey = remember(history) {
+        AlertSummaryDigest.foldInboxItems(history)
+            .filter { it.foldKey != null }
+            .associate { it.foldKey!! to it.groupedItems }
+    }
     val unreadCount = remember(history) { history.count { !it.read } }
     val detailItem = remember(detailItemId, history) {
         detailItemId?.let { id -> history.firstOrNull { it.id == id } }
+    }
+    val detailSiblings = remember(detailItem, allFoldedByKey) {
+        val current = detailItem ?: return@remember emptyList()
+        val key = AlertSummaryDigest.parse(current).inboxFoldKey
+        if (key != null) allFoldedByKey[key] ?: listOf(current) else listOf(current)
     }
     val isSilent = persisted.isEffectivelySilent(nowMillis)
 
@@ -366,6 +380,7 @@ private fun AlertHome(
                 NotificationTab(
                     history = history,
                     filteredHistory = filteredHistory,
+                    foldedEntries = foldedEntries,
                     selectedFilter = selectedFilter,
                     onSelectFilter = { selectedFilter = it },
                     searchVisible = searchVisible,
@@ -377,12 +392,12 @@ private fun AlertHome(
                     },
                     selectionMode = selectionMode,
                     selectedIds = selectedIds,
-                    onEnterSelection = { firstId ->
+                    onEnterSelection = { ids ->
                         selectionMode = true
-                        selectedIds = setOf(firstId)
+                        selectedIds = ids
                     },
-                    onToggleSelect = { id ->
-                        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                    onToggleSelect = { ids ->
+                        selectedIds = if (selectedIds.containsAll(ids)) selectedIds - ids else selectedIds + ids
                         if (selectedIds.isEmpty() && selectionMode) {
                             selectionMode = false
                         }
@@ -425,9 +440,16 @@ private fun AlertHome(
                             showFeedback("已恢复正常响铃")
                         }
                     },
-                    onOpenDetail = { item ->
-                        AlertHistoryStore.markRead(appContext, item.id)
-                        detailItemId = item.id
+                    onOpenDetail = { entry ->
+                        AlertHistoryStore.markReadMany(appContext, entry.groupedItems.map { it.id })
+                        detailItemId = entry.primary.id
+                    },
+                    onQuickTrade = { item ->
+                        TradeInput.alert(item)?.let { request ->
+                            AlertHistoryStore.markRead(appContext, item.id)
+                            tradeSeed = request
+                            selectedTab = 2
+                        }
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -450,6 +472,8 @@ private fun AlertHome(
     detailItem?.let { item ->
         AlertDetailSheet(
             item = item,
+            foldedSiblings = detailSiblings,
+            nowMillis = nowMillis,
             onDismiss = { detailItemId = null },
             onOpenTrade = TradeInput.alert(item)?.let { request ->
                 { tradeSeed = request; detailItemId = null; selectedTab = 2 }
@@ -468,6 +492,13 @@ private fun AlertHome(
                 val removed = AlertHistoryStore.delete(appContext, removedItem.id)
                 if (removed != null) {
                     deleteWithUndo(listOf(removed), "已删除通知")
+                }
+            },
+            onDeleteGroup = { groupItems ->
+                val removed = AlertHistoryStore.deleteMany(appContext, groupItems.map { it.id }.toSet())
+                if (removed.isNotEmpty()) {
+                    detailItemId = null
+                    deleteWithUndo(removed, "已删除整组 ${removed.size} 条通知")
                 }
             },
             onFeedback = ::showFeedback

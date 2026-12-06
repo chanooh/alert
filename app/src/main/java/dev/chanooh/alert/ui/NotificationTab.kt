@@ -8,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,16 +30,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.AlertDialog
@@ -67,27 +76,48 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chanooh.alert.alarm.RingingState
+import dev.chanooh.alert.alert.AlertActionBadgeKind
+import dev.chanooh.alert.alert.AlertFlowLeg
 import dev.chanooh.alert.alert.AlertHistoryItem
 import dev.chanooh.alert.alert.AlertLevel
+import dev.chanooh.alert.alert.AlertSummaryDigest
 import dev.chanooh.alert.alert.AlertTextParser
 import dev.chanooh.alert.alert.CleanupPreset
 import dev.chanooh.alert.alert.ExtractedEntity
 import dev.chanooh.alert.alert.ExtractedEntityKind
+import dev.chanooh.alert.alert.InboxDisplayEntry
 import dev.chanooh.alert.alert.InboxFilter
 import dev.chanooh.alert.alert.matchesCleanupPreset
 import dev.chanooh.alert.settings.AppSettings
+import dev.chanooh.alert.trade.TradeInput
 import dev.chanooh.alert.ui.theme.LocalAlertColors
+
+internal fun actionTint(kind: AlertActionBadgeKind, fallback: Color): Color = when (kind) {
+    AlertActionBadgeKind.OUTER_BUY -> Color(0xFF16A34A)
+    AlertActionBadgeKind.OUTER_SELL -> Color(0xFFDC2626)
+    AlertActionBadgeKind.OUTER_SWAP -> Color(0xFF2563EB)
+    AlertActionBadgeKind.LAUNCH_BUY, AlertActionBadgeKind.INNER_BUY -> Color(0xFFEA580C)
+    AlertActionBadgeKind.CURVE_CANDIDATE -> Color(0xFFD97706)
+    AlertActionBadgeKind.BRIDGE -> Color(0xFF7C3AED)
+    AlertActionBadgeKind.IDO -> Color(0xFF0284C7)
+    AlertActionBadgeKind.PAID_CLUSTER -> Color(0xFFDC2626)
+    AlertActionBadgeKind.PAID_CONTRACT -> Color(0xFF64748B)
+    AlertActionBadgeKind.MINT -> Color(0xFF0D9488)
+    AlertActionBadgeKind.GENERIC -> fallback
+}
 
 @Composable
 fun NotificationTab(
     history: List<AlertHistoryItem>,
     filteredHistory: List<AlertHistoryItem>,
+    foldedEntries: List<InboxDisplayEntry>,
     selectedFilter: InboxFilter,
     onSelectFilter: (InboxFilter) -> Unit,
     searchVisible: Boolean,
@@ -96,8 +126,8 @@ fun NotificationTab(
     onCloseSearch: () -> Unit,
     selectionMode: Boolean,
     selectedIds: Set<String>,
-    onEnterSelection: (String) -> Unit,
-    onToggleSelect: (String) -> Unit,
+    onEnterSelection: (Set<String>) -> Unit,
+    onToggleSelect: (Set<String>) -> Unit,
     onSelectAllVisible: () -> Unit,
     onCancelSelection: () -> Unit,
     onDeleteSelected: () -> Unit,
@@ -108,7 +138,8 @@ fun NotificationTab(
     onAcknowledgeAllCritical: () -> Unit,
     onStopRinging: () -> Unit,
     onResumeSound: () -> Unit,
-    onOpenDetail: (AlertHistoryItem) -> Unit,
+    onOpenDetail: (InboxDisplayEntry) -> Unit,
+    onQuickTrade: (AlertHistoryItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val unreadCount = remember(history) { history.count { !it.read } }
@@ -192,7 +223,7 @@ fun NotificationTab(
             }
         }
 
-        if (filteredHistory.isEmpty()) {
+        if (foldedEntries.isEmpty()) {
             EmptyInboxState(
                 hasAnyHistory = history.isNotEmpty(),
                 hasFilterOrSearch = selectedFilter != InboxFilter.ALL || searchQuery.isNotBlank(),
@@ -205,26 +236,28 @@ fun NotificationTab(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 items(
-                    items = filteredHistory,
+                    items = foldedEntries,
                     key = { it.id }
-                ) { item ->
+                ) { entry ->
+                    val entryIds = remember(entry.groupedItems) { entry.groupedItems.map { it.id }.toSet() }
                     AlertHistoryCard(
-                        item = item,
+                        entry = entry,
                         nowMillis = nowMillis,
                         selectionMode = selectionMode,
-                        selected = item.id in selectedIds,
+                        selected = selectedIds.containsAll(entryIds),
                         onClick = {
-                            if (selectionMode) onToggleSelect(item.id)
-                            else onOpenDetail(item)
+                            if (selectionMode) onToggleSelect(entryIds)
+                            else onOpenDetail(entry)
                         },
                         onLongClick = {
-                            if (!selectionMode) onEnterSelection(item.id)
-                            else onToggleSelect(item.id)
-                        }
+                            if (!selectionMode) onEnterSelection(entryIds)
+                            else onToggleSelect(entryIds)
+                        },
+                        onQuickTrade = { onQuickTrade(entry.primary) }
                     )
                 }
                 item { Spacer(Modifier.height(12.dp)) }
@@ -438,29 +471,40 @@ private fun MutedNoticeBanner(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AlertHistoryCard(
-    item: AlertHistoryItem,
+    entry: InboxDisplayEntry,
     nowMillis: Long,
     selectionMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onQuickTrade: () -> Unit
 ) {
+    val item = entry.primary
     val visual = levelVisual(item.level)
-    val entities = remember(item.id, item.message) { AlertTextParser.extractEntities(item.message) }
+    val digest = remember(item.id, item.message, item.title) { AlertSummaryDigest.parse(item) }
+    val entities = remember(item.id, item.message) {
+        if (digest.isWalletMonitorAlert) emptyList() else AlertTextParser.extractEntities(item.message)
+    }
+    val canTrade = remember(item.id, item.message, item.trade) { TradeInput.alert(item) != null }
     val relativeTime = remember(item.createdAt, nowMillis / 30_000L) {
         AlertTextParser.formatRelativeTime(item.createdAt, nowMillis)
     }
+    val stripeColor = if (digest.isWalletMonitorAlert || digest.actionKind != AlertActionBadgeKind.GENERIC) {
+        actionTint(digest.actionKind, visual.accent)
+    } else visual.accent
+
     val cardColor = when {
         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        !item.read -> MaterialTheme.colorScheme.surface
+        entry.hasUnread -> MaterialTheme.colorScheme.surface
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val borderColor = when {
         selected -> MaterialTheme.colorScheme.primary
         item.level == AlertLevel.CRITICAL && !item.acknowledged -> visual.accent.copy(alpha = 0.65f)
+        entry.hasUnread && digest.isWalletMonitorAlert -> stripeColor.copy(alpha = 0.35f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
 
@@ -469,7 +513,7 @@ private fun AlertHistoryCard(
         shape = RoundedCornerShape(16.dp),
         color = cardColor,
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
-        tonalElevation = if (!item.read) 1.dp else 0.dp
+        tonalElevation = if (entry.hasUnread) 1.dp else 0.dp
     ) {
         Row(
             modifier = Modifier
@@ -481,7 +525,7 @@ private fun AlertHistoryCard(
                 modifier = Modifier
                     .width(4.dp)
                     .fillMaxHeight()
-                    .background(visual.accent)
+                    .background(stripeColor)
             )
             if (selectionMode) {
                 Box(
@@ -496,7 +540,7 @@ private fun AlertHistoryCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -506,15 +550,34 @@ private fun AlertHistoryCard(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        LevelBadge(level = item.level)
-                        if (!item.read) {
+                        if (digest.isWalletMonitorAlert || digest.actionKind != AlertActionBadgeKind.GENERIC) {
+                            ActionPill(label = digest.actionKind.label, tint = stripeColor)
+                            if (digest.chainDisplayName.isNotEmpty()) {
+                                SoftTagPill(
+                                    text = digest.chainDisplayName,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        } else {
+                            LevelBadge(level = item.level)
+                        }
+                        if (entry.isFolded) {
+                            SoftTagPill(
+                                text = "×${entry.count}",
+                                containerColor = stripeColor.copy(alpha = 0.16f),
+                                contentColor = stripeColor
+                            )
+                        }
+                        if (entry.hasUnread) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(visual.accent)
+                                    .background(stripeColor)
                             )
                         }
                         if (item.level == AlertLevel.CRITICAL && !item.acknowledged) {
@@ -539,43 +602,164 @@ private fun AlertHistoryCard(
                     )
                 }
 
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (!item.read) FontWeight.Bold else FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = item.walletSummary ?: item.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (entities.isNotEmpty()) {
+                if (digest.isWalletMonitorAlert || digest.actionKind != AlertActionBadgeKind.GENERIC) {
                     Row(
-                        modifier = Modifier.padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        entities.take(2).forEach { entity ->
-                            EntityPreviewChip(entity = entity)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val flowLine = digest.flowOneLiner
+                            if (flowLine != null) {
+                                Text(
+                                    text = flowLine,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (entry.hasUnread) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Text(
+                                    text = item.walletSummary ?: item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (entry.hasUnread) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                digest.groups.take(3).forEach { group ->
+                                    SoftTagPill(
+                                        text = group,
+                                        containerColor = stripeColor.copy(alpha = 0.13f),
+                                        contentColor = stripeColor
+                                    )
+                                }
+                                if (digest.protocolLabel.isNotEmpty()) {
+                                    SoftTagPill(
+                                        text = digest.protocolLabel,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (digest.reasonNote.isNotEmpty()) {
+                                    SoftTagPill(
+                                        text = digest.reasonNote.take(18),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                        if (entities.size > 2) {
-                            Text(
-                                text = "+${entities.size - 2}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                        if (!selectionMode && canTrade) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                onClick = onQuickTrade,
+                                shape = RoundedCornerShape(10.dp),
+                                color = stripeColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, stripeColor.copy(alpha = 0.35f))
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = "闪电交易",
+                                        tint = stripeColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (!item.read) FontWeight.Bold else FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = item.walletSummary ?: item.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (entities.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            entities.take(2).forEach { entity ->
+                                EntityPreviewChip(entity = entity)
+                            }
+                            if (entities.size > 2) {
+                                Text(
+                                    text = "+${entities.size - 2}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActionPill(label: String, tint: Color) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+private fun SoftTagPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = containerColor
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -724,22 +908,30 @@ private fun EmptyInboxState(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlertDetailSheet(
     item: AlertHistoryItem,
+    foldedSiblings: List<AlertHistoryItem> = emptyList(),
+    nowMillis: Long = System.currentTimeMillis(),
     onDismiss: () -> Unit,
     onOpenTrade: (() -> Unit)? = null,
     onAcknowledgeCritical: (String) -> Unit,
     onDeleteConfirmed: (AlertHistoryItem) -> Unit,
+    onDeleteGroup: ((List<AlertHistoryItem>) -> Unit)? = null,
     onFeedback: (String) -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val visual = levelVisual(item.level)
     val colors = LocalAlertColors.current
+    val digest = remember(item.id, item.message, item.title) { AlertSummaryDigest.parse(item) }
     val entities = remember(item.id, item.message) { AlertTextParser.extractEntities(item.message) }
+    val isHero = digest.isWalletMonitorAlert || digest.actionKind != AlertActionBadgeKind.GENERIC
+    val tint = actionTint(digest.actionKind, visual.accent)
     var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
+    var showRawDetails by remember(item.id) { mutableStateOf(!isHero) }
+    var showFoldedList by remember(item.id) { mutableStateOf(false) }
 
     val linkifiedMessage = remember(item.message, colors.info) {
         buildLinkifiedText(
@@ -761,99 +953,333 @@ fun AlertDetailSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LevelBadge(level = item.level)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (isHero) {
+                // Hero Trading Summary Card (Mobile-First)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.2.dp, tint.copy(alpha = 0.35f))
                 ) {
-                    if (item.acknowledged) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.success
-                        )
-                        Text(
-                            text = "已确认",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.success,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    } else {
-                        Text(
-                            text = "等待确认",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = visual.accent,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = AlertTextParser.formatFullTime(item.createdAt),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = linkifiedMessage,
-                            modifier = Modifier.padding(14.dp),
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                    }
-                }
-            }
-
-            if (onOpenTrade != null) {
-                OutlinedButton(onClick = onOpenTrade) { Text("查看交易") }
-            }
-
-            if (entities.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "识别到的链接与链上信息",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    entities.forEach { entity ->
-                        EntityActionRow(
-                            entity = entity,
-                            onCopy = {
-                                if (copyToClipboard(context, entityKindLabel(entity.kind), entity.value)) {
-                                    onFeedback("已复制${entityKindLabel(entity.kind)}")
+                        // Row 1: Action + Chain + Protocol + Compact Icon Bar
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ActionPill(label = digest.actionKind.label, tint = tint)
+                                if (digest.chainDisplayName.isNotEmpty()) {
+                                    SoftTagPill(
+                                        text = digest.chainDisplayName,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
-                            },
-                            onOpen = if (entity.kind == ExtractedEntityKind.URL) {
-                                {
-                                    if (!openUrlInBrowser(context, entity.value)) {
-                                        onFeedback("无法打开链接")
+                                if (digest.protocolLabel.isNotEmpty()) {
+                                    SoftTagPill(
+                                        text = digest.protocolLabel,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (digest.txExplorerUrl.isNotEmpty()) {
+                                    CompactIconBox(Icons.Rounded.OpenInNew, "浏览器查看交易") {
+                                        if (!openUrlInBrowser(context, digest.txExplorerUrl)) onFeedback("无法打开链接")
                                     }
                                 }
-                            } else null
-                        )
+                                if (digest.txHash.isNotEmpty()) {
+                                    CompactIconBox(Icons.Rounded.Tag, "复制 TxHash") {
+                                        if (copyToClipboard(context, "TxHash", digest.txHash)) onFeedback("已复制 TxHash")
+                                    }
+                                }
+                                CompactIconBox(Icons.Rounded.Delete, "删除", tint = MaterialTheme.colorScheme.error) {
+                                    showDeleteConfirm = true
+                                }
+                            }
+                        }
+
+                        // Row 2: Groups + Time
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                digest.groups.forEach { group ->
+                                    SoftTagPill(
+                                        text = group,
+                                        containerColor = tint.copy(alpha = 0.14f),
+                                        contentColor = tint
+                                    )
+                                }
+                            }
+                            Text(
+                                text = AlertTextParser.formatRelativeTime(item.createdAt, nowMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Row 3: Prominent Asset Flow Hero Banner
+                        if (digest.outLeg != null || digest.inLeg != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = tint.copy(alpha = 0.09f),
+                                border = BorderStroke(1.dp, tint.copy(alpha = 0.28f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HeroFlowLegView(
+                                        leg = digest.outLeg,
+                                        fallback = "流出",
+                                        accent = if (digest.actionKind == AlertActionBadgeKind.OUTER_SELL) tint
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    HeroFlowLegView(
+                                        leg = digest.inLeg,
+                                        fallback = if (digest.destinationChain.isNotEmpty()) "跨链 → ${digest.destinationChain}" else "目标资产",
+                                        accent = tint,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Row 4: 1-tap Primary Trade CTA (Thumb-friendly)
+                        if (onOpenTrade != null) {
+                            Button(
+                                onClick = onOpenTrade,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(13.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = tint)
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = when (digest.actionKind) {
+                                        AlertActionBadgeKind.OUTER_SELL -> "闪电交易 · 解析与卖出"
+                                        AlertActionBadgeKind.INNER_BUY, AlertActionBadgeKind.LAUNCH_BUY,
+                                        AlertActionBadgeKind.CURVE_CANDIDATE -> "闪电交易 · 内盘解析与买入"
+                                        else -> "闪电交易 · 解析与买卖"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Row 5: Compact Identity Rows (Token CA / Payer Wallet / Target Contract)
+                        if (digest.tokenAddress.isNotEmpty()) {
+                            IdentityActionStrip(
+                                title = if (digest.tokenSymbol.isNotEmpty()) "代币 CA · ${digest.tokenSymbol}" else "代币 CA",
+                                address = digest.tokenAddress,
+                                highlightTint = tint,
+                                explorerUrl = digest.tokenExplorerUrl,
+                                dexScreenerUrl = digest.dexScreenerUrl,
+                                onCopy = {
+                                    if (copyToClipboard(context, "代币 CA", digest.tokenAddress)) onFeedback("已复制代币 CA")
+                                },
+                                onOpenUrl = { url ->
+                                    if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                }
+                            )
+                        }
+                        if (digest.payerWallet.isNotEmpty()) {
+                            IdentityActionStrip(
+                                title = "付款钱包",
+                                address = digest.payerWallet,
+                                highlightTint = null,
+                                explorerUrl = digest.walletExplorerUrl,
+                                dexScreenerUrl = "",
+                                onCopy = {
+                                    if (copyToClipboard(context, "付款钱包", digest.payerWallet)) onFeedback("已复制付款钱包")
+                                },
+                                onOpenUrl = { url ->
+                                    if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                }
+                            )
+                        }
+                        if (digest.targetContract.isNotEmpty()) {
+                            IdentityActionStrip(
+                                title = if (digest.methodSelector.isNotEmpty()) "交互合约 · ${digest.methodSelector}" else "交互合约",
+                                address = digest.targetContract,
+                                highlightTint = null,
+                                explorerUrl = digest.targetExplorerUrl,
+                                dexScreenerUrl = "",
+                                onCopy = {
+                                    if (copyToClipboard(context, "交互合约", digest.targetContract)) onFeedback("已复制交互合约")
+                                },
+                                onOpenUrl = { url ->
+                                    if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                }
+                            )
+                        }
+
+                        if (digest.reasonNote.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = digest.reasonNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Non-WalletMonitor generic alert header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LevelBadge(level = item.level)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (item.acknowledged) {
+                            Icon(Icons.Rounded.CheckCircle, null, Modifier.size(16.dp), tint = colors.success)
+                            Text("已确认", style = MaterialTheme.typography.labelMedium, color = colors.success, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Text("等待确认", style = MaterialTheme.typography.labelMedium, color = visual.accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(AlertTextParser.formatFullTime(item.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // Folded Group Card (if multiple repeated mints / paid-contract calls folded together)
+            if (foldedSiblings.size > 1) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = tint.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, tint.copy(alpha = 0.25f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Layers, null, Modifier.size(16.dp), tint = tint)
+                                Text(
+                                    text = "同钱包同合约已折叠 ${foldedSiblings.size} 条（后续静默入库）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (onDeleteGroup != null) {
+                                    TextButton(
+                                        onClick = { onDeleteGroup(foldedSiblings) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("删整组", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                IconButton(onClick = { showFoldedList = !showFoldedList }, modifier = Modifier.size(28.dp)) {
+                                    Icon(if (showFoldedList) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "展开折叠")
+                                }
+                            }
+                        }
+                        AnimatedVisibility(visible = showFoldedList) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                foldedSiblings.take(25).forEach { subItem ->
+                                    val sub = remember(subItem.id) { AlertSummaryDigest.parse(subItem) }
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (sub.nftTokenId.isNotEmpty()) "NFT #${sub.nftTokenId}"
+                                                    else sub.flowOneLiner ?: sub.actionKind.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = listOfNotNull(
+                                                        sub.txHash.takeIf { it.isNotEmpty() }?.let { AlertTextParser.abbreviate(it, 8, 6) },
+                                                        AlertTextParser.formatRelativeTime(subItem.createdAt, nowMillis)
+                                                    ).joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (sub.txHash.isNotEmpty()) {
+                                                CompactIconBox(Icons.Rounded.ContentCopy, "复制 Tx") {
+                                                    if (copyToClipboard(context, "TxHash", sub.txHash)) onFeedback("已复制 TxHash")
+                                                }
+                                            }
+                                            if (sub.txExplorerUrl.isNotEmpty()) {
+                                                Spacer(Modifier.width(4.dp))
+                                                CompactIconBox(Icons.Rounded.OpenInNew, "浏览器") {
+                                                    if (!openUrlInBrowser(context, sub.txExplorerUrl)) onFeedback("无法打开链接")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -871,7 +1297,59 @@ fun AlertDetailSheet(
                 }
             }
 
-            HorizontalDivider()
+            // Collapsible Raw Message & Extracted Entities
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "原始通知正文与提取地址 (${entities.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        IconButton(onClick = { showRawDetails = !showRawDetails }, modifier = Modifier.size(28.dp)) {
+                            Icon(if (showRawDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "切换原文")
+                        }
+                    }
+                    AnimatedVisibility(visible = showRawDetails) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SelectionContainer {
+                                Text(
+                                    text = linkifiedMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = if (isHero) FontFamily.Monospace else FontFamily.Default
+                                )
+                            }
+                            entities.forEach { entity ->
+                                EntityActionRow(
+                                    entity = entity,
+                                    onCopy = {
+                                        if (copyToClipboard(context, entityKindLabel(entity.kind), entity.value)) {
+                                            onFeedback("已复制${entityKindLabel(entity.kind)}")
+                                        }
+                                    },
+                                    onOpen = if (entity.kind == ExtractedEntityKind.URL) {
+                                        {
+                                            if (!openUrlInBrowser(context, entity.value)) {
+                                                onFeedback("无法打开链接")
+                                            }
+                                        }
+                                    } else null
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -929,6 +1407,129 @@ fun AlertDetailSheet(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun HeroFlowLegView(
+    leg: AlertFlowLeg?,
+    fallback: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (leg != null) {
+            if (leg.amountText.isNotEmpty()) {
+                Text(
+                    text = (if (leg.isEstimated) "~" else "") + leg.amountText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = leg.symbol.ifEmpty { fallback },
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (leg.amountText.isEmpty()) accent else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = fallback,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun IdentityActionStrip(
+    title: String,
+    address: String,
+    highlightTint: Color?,
+    explorerUrl: String,
+    dexScreenerUrl: String,
+    onCopy: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(11.dp),
+        color = highlightTint?.copy(alpha = 0.08f) ?: MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            highlightTint?.copy(alpha = 0.30f) ?: MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (highlightTint != null) FontWeight.Bold else FontWeight.Medium,
+                    color = highlightTint ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = AlertTextParser.abbreviate(address, 8, 6),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactIconBox(Icons.Rounded.ContentCopy, "复制", onClick = onCopy)
+                if (explorerUrl.isNotEmpty()) {
+                    CompactIconBox(Icons.Rounded.OpenInNew, "浏览器") { onOpenUrl(explorerUrl) }
+                }
+                if (dexScreenerUrl.isNotEmpty()) {
+                    CompactIconBox(Icons.Rounded.ShowChart, "DexScreener", tint = MaterialTheme.colorScheme.primary) {
+                        onOpenUrl(dexScreenerUrl)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactIconBox(
+    icon: ImageVector,
+    description: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Box(
+            modifier = Modifier.size(30.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 

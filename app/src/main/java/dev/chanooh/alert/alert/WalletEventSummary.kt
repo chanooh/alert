@@ -28,7 +28,7 @@ internal fun walletEventSummary(event: JSONObject): String? {
         if (!digits.matches(Regex("[1-9][0-9]{0,77}"))) return@mapNotNull null
         val decimal = leg.optInt("decimals", -1)
         val amount = if (decimal !in 0..255) "$digits 原子单位"
-        else BigDecimal(BigInteger(digits), decimal).stripTrailingZeros().toPlainString()
+        else AlertAmountFormatter.compactBigDecimal(BigDecimal(BigInteger(digits), decimal))
         val asset = leg.optString("symbol").ifBlank { leg.optString("asset").let {
             if (it.length > 14) "${it.take(6)}…${it.takeLast(4)}" else it
         } }

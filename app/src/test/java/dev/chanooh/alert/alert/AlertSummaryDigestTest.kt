@@ -1,0 +1,120 @@
+package dev.chanooh.alert.alert
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class AlertSummaryDigestTest {
+    private val walletA = "0x" + "11".repeat(20)
+    private val walletB = "0x" + "22".repeat(20)
+    private val contractA = "0x" + "33".repeat(20)
+    private val tokenA = "0x" + "44".repeat(20)
+    private val hash1 = "0x" + "aa".repeat(32)
+    private val hash2 = "0x" + "bb".repeat(32)
+    private val hash3 = "0x" + "cc".repeat(32)
+
+    @Test
+    fun compactsLargeAndSmallDecimalsCleanly() {
+        assertEquals("0", AlertAmountFormatter.compactDecimal("0.000000"))
+        assertEquals("12.83M", AlertAmountFormatter.compactDecimal("12834567.89"))
+        assertEquals("45.6K", AlertAmountFormatter.compactDecimal("45600"))
+        assertEquals("1.23", AlertAmountFormatter.compactDecimal("1.230000000000000000"))
+        assertEquals("0.015", AlertAmountFormatter.compactDecimal("0.0150000"))
+        assertEquals("2.5B", AlertAmountFormatter.compactDecimal("2500000000"))
+    }
+
+    @Test
+    fun parsesImmediateServerReadableFlowsAndQuoteSwapDirection() {
+        val buyItem = AlertHistoryItem(
+            id = "e1",
+            level = AlertLevel.WARNING,
+            title = "WalletMonitor · bsc · swap-buy",
+            message = """
+                bsc · swap-buy · PancakeSwap V3
+                SmartMoney / Dev
+                方向 买入
+                花费 0.500000000000000000 BNB
+                资产 $tokenA
+                付款钱包 $walletA
+                https://bscscan.com/tx/$hash1
+            """.trimIndent(),
+            createdAt = 1000L,
+            acknowledged = true
+        )
+        val digest = AlertSummaryDigest.parse(buyItem)
+        assertTrue(digest.isWalletMonitorAlert)
+        assertEquals(AlertActionBadgeKind.OUTER_BUY, digest.actionKind)
+        assertEquals(56L, digest.chainId)
+        assertEquals("BSC", digest.chainDisplayName)
+        assertEquals(listOf("SmartMoney", "Dev"), digest.groups)
+        assertEquals("0.5 BNB", digest.outLeg?.displayText)
+        assertEquals("https://dexscreener.com/bsc/$tokenA", digest.dexScreenerUrl)
+
+        val quoteSwap = AlertHistoryItem(
+            id = "e2",
+            level = AlertLevel.INFO,
+            title = "WalletMonitor · hyperevm · swap",
+            message = """
+                hyperevm · swap
+                Alpha
+                方向 计价币互换
+                代币净流出 120.639 USDC · 0xb88339cb7199b77e23db6e890353e22632ba630f
+                实收 0.9961 HYPE
+                付款钱包 $walletA
+                https://hyperevmscan.io/tx/$hash2
+            """.trimIndent(),
+            createdAt = 2000L,
+            acknowledged = true
+        )
+        val qDigest = AlertSummaryDigest.parse(quoteSwap)
+        assertEquals(AlertActionBadgeKind.OUTER_SWAP, qDigest.actionKind)
+        assertEquals(999L, qDigest.chainId)
+        assertEquals("120.64 USDC → 0.9961 HYPE", qDigest.flowOneLiner)
+        assertEquals("计价币互换", qDigest.reasonNote)
+    }
+
+    @Test
+    fun foldsSameWalletNftMintsAndPaidContractsAndSuppressesRepeatAlerts() {
+        val nft1 = AlertHistoryItem(
+            id = "nft-1", level = AlertLevel.INFO,
+            title = "WalletMonitor · base · nft-mint",
+            message = "base · nft-mint\nAlpha\n资产 $tokenA\nNFT #101\n付款钱包 $walletA\nhttps://basescan.org/tx/$hash1",
+            createdAt = 3000L, acknowledged = true, read = false
+        )
+        val nft2 = AlertHistoryItem(
+            id = "nft-2", level = AlertLevel.INFO,
+            title = "WalletMonitor · base · nft-mint",
+            message = "base · nft-mint\nAlpha\n资产 $tokenA\nNFT #102\n付款钱包 $walletA\nhttps://basescan.org/tx/$hash2",
+            createdAt = 2000L, acknowledged = true, read = true
+        )
+        val nftOtherWallet = AlertHistoryItem(
+            id = "nft-3", level = AlertLevel.INFO,
+            title = "WalletMonitor · base · nft-mint",
+            message = "base · nft-mint\nAlpha\n资产 $tokenA\nNFT #103\n付款钱包 $walletB\nhttps://basescan.org/tx/$hash3",
+            createdAt = 1000L, acknowledged = true, read = false
+        )
+
+        val foldedNfts = AlertSummaryDigest.foldInboxItems(listOf(nft1, nft2, nftOtherWallet))
+        assertEquals(2, foldedNfts.size)
+        assertEquals(2, foldedNfts[0].count)
+        assertTrue(foldedNfts[0].isFolded)
+        assertTrue(AlertSummaryDigest.shouldSuppressSystemNotification(nft1, listOf(nft2)))
+        assertFalse(AlertSummaryDigest.shouldSuppressSystemNotification(nftOtherWallet, listOf(nft2)))
+
+        val paid1 = AlertHistoryItem(
+            id = "paid-1", level = AlertLevel.INFO,
+            title = "WalletMonitor · bsc · paid-contract",
+            message = "bsc · paid-contract\nAlpha\n付款钱包 $walletA\n交互合约 $contractA · 0x12345678\n随交易发送 0.01 BNB\nhttps://bscscan.com/tx/$hash1",
+            createdAt = 5000L, acknowledged = true, read = false
+        )
+        val paid2 = AlertHistoryItem(
+            id = "paid-2", level = AlertLevel.INFO,
+            title = "WalletMonitor · bsc · paid-contract",
+            message = "bsc · paid-contract\nAlpha\n付款钱包 $walletA\n交互合约 $contractA · 0x12345678\n随交易发送 0.01 BNB\nhttps://bscscan.com/tx/$hash2",
+            createdAt = 4000L, acknowledged = true, read = true
+        )
+        val foldedPaid = AlertSummaryDigest.foldInboxItems(listOf(paid1, paid2))
+        assertEquals(1, foldedPaid.size)
+        assertEquals(2, foldedPaid[0].count)
+        assertTrue(AlertSummaryDigest.shouldSuppressSystemNotification(paid1, listOf(paid2)))
+    }
+}

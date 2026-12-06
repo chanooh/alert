@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import dev.chanooh.alert.BuildConfig
 import dev.chanooh.alert.alarm.CriticalAlarmService
 import dev.chanooh.alert.alarm.UrgentAlertService
 import dev.chanooh.alert.alert.AlertDispatcher
@@ -694,7 +695,14 @@ private fun StatusCard(
                         contentDescription = null,
                         tint = if (armed) colors.success else colors.warning
                     )
-                    Text("系统就绪状态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Column {
+                        Text("系统就绪状态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Alert Android v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Surface(
                     shape = RoundedCornerShape(8.dp),

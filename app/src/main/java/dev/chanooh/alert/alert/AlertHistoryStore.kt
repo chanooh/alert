@@ -103,6 +103,15 @@ object AlertHistoryStore {
         }
     }
 
+    fun markReadMany(context: Context, ids: Iterable<String>) {
+        val idSet = ids.filter { it.isNotBlank() }.toSet()
+        if (idSet.isEmpty()) return
+        init(context)
+        synchronized(lock) {
+            update { if (it.id in idSet && !it.read) it.copy(read = true) else it }
+        }
+    }
+
     fun markAllRead(context: Context): Int {
         init(context)
         return synchronized(lock) { update { if (!it.read) it.copy(read = true) else it } }

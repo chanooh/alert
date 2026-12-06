@@ -4,25 +4,47 @@ import android.app.Activity
 import android.app.KeyguardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +52,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,23 +63,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chanooh.alert.trade.*
+import dev.chanooh.alert.ui.theme.LocalAlertColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = Modifier) {
     val state by desk.state.collectAsState()
     val context = LocalContext.current
-    val clip = LocalClipboardManager.current
+    val colors = LocalAlertColors.current
+    val buyColor = Color(0xFF16A34A)
+    val sellColor = Color(0xFFDC2626)
+
     var section by remember { mutableStateOf("交易") }
     var chainId by remember { mutableStateOf<Long?>(null) }
     var unresolvedChain by remember { mutableStateOf(false) }
@@ -67,6 +99,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
     var token by remember { mutableStateOf("") }
     var payment by remember { mutableStateOf("") }
     var analysis by remember { mutableStateOf<TradeAnalysis?>(null) }
+    var editInputsExpanded by remember { mutableStateOf(true) }
     var inner by remember { mutableStateOf(false) }
     var buy by remember { mutableStateOf(true) }
     var amount by remember { mutableStateOf("") }
@@ -95,6 +128,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
             inner = finding.inner != null
             token = finding.token ?: input.token
             priceQuote = null
+            editInputsExpanded = false
         }
     }
     LaunchedEffect(Unit) { desk.checkVault() }
@@ -104,6 +138,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
         tx = fromAlert.tx
         token = fromAlert.token
         sourceWallet = fromAlert.owner
+        editInputsExpanded = true
         inputsChanged()
         missingChainId = fromAlert.chain?.takeIf { id -> state.chains.none { it.id == id } }
         unresolvedChain = fromAlert.chain == null || missingChainId != null
@@ -114,201 +149,707 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(vertical = 10.dp)
     ) {
+        // Compact Mobile Top Control Card: Section + Chain + Wallet + Settings
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("交易", "持仓", "订单").forEach { s ->
-                    FilterChip(selected = section == s, onClick = { section = s }, label = { Text(s) })
-                }
-            }
-            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TradeMenu(if (unresolvedChain) "选择链" else chain.name, state.chains.map { it.name to it.id }, !state.busy && section != "订单") {
-                    chainId = it; unresolvedChain = false; missingChainId = null; inputsChanged(); holdings = null; amount = ""
-                }
-                TextButton(onClick = { config = true }, enabled = !state.busy) { Text("链设置") }
-                TextButton(onClick = { relay = true }, enabled = !state.busy) { Text("中转") }
-                TextButton(onClick = { api = true }, enabled = !state.busy) { Text("行情 API") }
-            }
-            if (unresolvedChain) Text(missingChainId?.let { "通知中的链 $it 尚未配置，请选择对应链或添加配置" }
-                ?: "通知未提供链信息，请选择对应链", color = MaterialTheme.colorScheme.error)
-            val wallet = state.wallet
-            when {
-                wallet != null -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssetAddress(wallet)
-                    IconButton(onClick = { desk.lock(); priceQuote = null; holdings = null }, enabled = !state.busy) {
-                        Icon(Icons.Rounded.Lock, "锁定钱包")
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("交易", "持仓", "订单").forEach { s ->
+                                FilterChip(
+                                    selected = section == s,
+                                    onClick = { section = s },
+                                    label = {
+                                        Text(
+                                            text = if (s == "订单" && state.orders.any { !it.terminal }) "订单·${state.orders.count { !it.terminal }}" else s,
+                                            fontWeight = if (section == s) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                            }
+                        }
+                        TradeMenu(
+                            label = if (unresolvedChain) "选择链" else chain.name,
+                            options = state.chains.map { it.name to it.id },
+                            enabled = !state.busy && section != "订单"
+                        ) {
+                            chainId = it; unresolvedChain = false; missingChainId = null; inputsChanged(); holdings = null; amount = ""
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val wallet = state.wallet
+                        when {
+                            wallet != null -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.success)
+                                )
+                                Surface(
+                                    onClick = { copyToClipboard(context, "主钱包", wallet) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = short(wallet),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                CompactIconBox(Icons.Rounded.Lock, "锁定钱包") {
+                                    if (!state.busy) { desk.lock(); priceQuote = null; holdings = null }
+                                }
+                            }
+                            state.configured -> OutlinedButton(
+                                onClick = {
+                                    val keyguard = context.getSystemService(KeyguardManager::class.java)
+                                    @Suppress("DEPRECATION")
+                                    val auth = keyguard.createConfirmDeviceCredentialIntent("解锁交易钱包", null)
+                                    if (auth == null) authError = "请先设置手机锁屏密码" else {
+                                        authError = null
+                                        unlock.launch(auth)
+                                    }
+                                },
+                                enabled = !state.busy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("解锁钱包", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                            else -> Text(
+                                text = "未导入钱包（前往设置）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(onClick = { config = true }, enabled = !state.busy, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("链") }
+                            TextButton(onClick = { relay = true }, enabled = !state.busy, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("中转") }
+                            TextButton(onClick = { api = true }, enabled = !state.busy, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("API") }
+                        }
+                    }
+
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (unresolvedChain) {
+                        Text(
+                            text = missingChainId?.let { "通知中的链 $it 尚未配置，请选择对应链或添加配置" }
+                                ?: "通知未提供链信息，请选择对应链",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    (state.notice ?: authError)?.let {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                text = it,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
-                state.configured -> OutlinedButton(onClick = {
-                    val keyguard = context.getSystemService(KeyguardManager::class.java)
-                    @Suppress("DEPRECATION")
-                    val auth = keyguard.createConfirmDeviceCredentialIntent("解锁交易钱包", null)
-                    if (auth == null) authError = "请先设置手机锁屏密码" else {
-                        authError = null
-                        unlock.launch(auth)
-                    }
-                }, enabled = !state.busy) { Text("解锁钱包") }
-                else -> Text("未配置钱包", style = MaterialTheme.typography.bodySmall)
-            }
-            (state.notice ?: authError)?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
         }
+
         when (section) {
             "交易" -> {
+                // Collapsible Source Input Card (auto-collapses after analysis to keep Buy/Sell above fold)
                 item {
-                    TradeField(token, { token = it.trim(); inputsChanged() }, "代币 CA", !state.busy)
-                    TradeField(tx, { tx = it.trim(); sourceWallet = ""; inputsChanged() }, "原交易哈希", !state.busy)
-                    OutlinedButton(onClick = { inspect(chain, TradeInput(chain.id, tx, token, sourceWallet)) },
-                        enabled = !state.busy && !unresolvedChain && (tx.isNotBlank() || token.isNotBlank())) { Text("解析") }
-                }
-                val found = analysis
-                if (found != null) {
-                    item {
-                        found.digest?.let { digest ->
-                            Text(if (digest.success) "原交易资产流" else "原交易失败", style = MaterialTheme.typography.titleMedium)
-                            if (digest.nativeValue.signum() != 0) {
-                                Text("${digest.nativeValue.signum().flowLabel()} ${dev.chanooh.alert.trade.TokenAmounts.format(digest.nativeValue.abs(), chain.decimals)} ${chain.symbol}")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (analysis == null) "解析交易或代币" else "输入目标（点击编辑）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (analysis != null) {
+                                        CompactIconBox(Icons.Rounded.Edit, "编辑输入") {
+                                            editInputsExpanded = !editInputsExpanded
+                                        }
+                                        CompactIconBox(Icons.Rounded.Refresh, "重新解析") {
+                                            if (!state.busy && !unresolvedChain && (tx.isNotBlank() || token.isNotBlank())) {
+                                                inspect(chain, TradeInput(chain.id, tx, token, sourceWallet))
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            found.flows.forEach { flow ->
-                                Text(flow, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (digest.nftContracts.isNotEmpty()) Text("NFT · ${digest.nftContracts.size} 个合约")
-                            val details = listOfNotNull(digest.target?.let(::short), digest.selector.takeIf(String::isNotBlank))
-                            if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                            found.signatures.take(3).forEach { signature ->
-                                Text(signature, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                    if (found.token != null) item {
-                        HorizontalDivider()
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = inner, enabled = found.inner != null && !state.busy,
-                                onClick = { inner = true; priceQuote = null; amount = "" }, label = { Text(found.inner?.label ?: "内盘不可用") })
-                            FilterChip(selected = !inner, enabled = !state.busy, onClick = { inner = false; priceQuote = null; amount = "" }, label = { Text("外盘兑换") })
-                        }
-                        if (!inner) {
-                            TradeMenu(source.display, RouteSource.entries.map { it.display to it }, !state.busy) {
-                                desk.tradeOptions(unlimited, state.preApprove, it); priceQuote = null
-                            }
-                            TradeField(payment, { payment = it.trim(); priceQuote = null; amount = "" }, "计价代币 CA（空为原生币）", !state.busy)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = buy, enabled = !state.busy, onClick = { buy = true; amount = ""; priceQuote = null }, label = { Text("买入") })
-                            FilterChip(selected = !buy, enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple", "static-words")),
-                                onClick = { buy = false; amount = ""; priceQuote = null }, label = { Text("卖出") })
-                        }
-                        val payAsset = if (inner) found.inner?.payment else payment.lowercase().ifBlank { NATIVE }
-                        val options = if (!buy) listOf("25%", "50%", "75%", "100%") else if (payAsset == NATIVE) chain.quickAmounts
-                            else chain.assetAmounts[payAsset].orEmpty()
-                        options.chunked(4).forEach { row ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                row.forEach { choice ->
-                                    FilterChip(selected = amount == choice, enabled = !state.busy, onClick = { amount = choice; priceQuote = null },
-                                        label = { Text(choice) }, modifier = Modifier.weight(1f))
+                            AnimatedVisibility(visible = editInputsExpanded || analysis == null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TradeField(token, { token = it.trim(); inputsChanged() }, "代币 CA", !state.busy)
+                                    TradeField(tx, { tx = it.trim(); sourceWallet = ""; inputsChanged() }, "原交易哈希（可选）", !state.busy)
+                                    Button(
+                                        onClick = { inspect(chain, TradeInput(chain.id, tx, token, sourceWallet)) },
+                                        enabled = !state.busy && !unresolvedChain && (tx.isNotBlank() || token.isNotBlank()),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("解析链上数据", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
-                        TradeField(amount, { amount = it; priceQuote = null }, "交易金额", !state.busy, KeyboardType.Decimal)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TradeMenu("滑点 $slip%", listOf("100%" to "100", "20%" to "20", "10%" to "10", "5%" to "5", "1%" to "1"), !state.busy) {
-                                slip = it; priceQuote = null
-                            }
-                            TradeMenu(if (gas == 13000) "快速 1.3×" else "标准", listOf("快速 1.3×" to 13000, "标准" to 10000), !state.busy) { gas = it }
-                            TradeMenu(if (unlimited) "无限授权" else "精确授权", listOf("精确授权" to false, "无限授权" to true), !state.busy) {
-                                desk.tradeOptions(it, state.preApprove, source)
+                    }
+                }
+
+                val found = analysis
+                if (found != null) {
+                    // Mobile Hero Analysis Card
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        val titleText = buildString {
+                                            if (found.tokenSymbol.isNotEmpty()) append(found.tokenSymbol)
+                                            else if (found.token != null) append(short(found.token))
+                                            else append("交易摘要")
+                                            if (found.tokenName.isNotEmpty() && !found.tokenName.equals(found.tokenSymbol, true)) {
+                                                append(" · ${found.tokenName}")
+                                            }
+                                        }
+                                        Text(
+                                            text = titleText,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        found.token?.let { ca ->
+                                            Text(
+                                                text = short(ca),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        found.token?.let { ca ->
+                                            CompactIconBox(Icons.Rounded.ContentCopy, "复制 CA") {
+                                                copyToClipboard(context, "代币 CA", ca)
+                                            }
+                                            val tokenUrl = EvmChainAssets.explorerTokenUrl(found.profile.id, ca)
+                                            if (tokenUrl.isNotEmpty()) {
+                                                CompactIconBox(Icons.Rounded.OpenInNew, "浏览器") {
+                                                    openUrlInBrowser(context, tokenUrl)
+                                                }
+                                            }
+                                            val dexUrl = EvmChainAssets.dexScreenerUrl(found.profile.id, ca)
+                                            if (dexUrl.isNotEmpty()) {
+                                                CompactIconBox(Icons.Rounded.ShowChart, "DexScreener", tint = MaterialTheme.colorScheme.primary) {
+                                                    openUrlInBrowser(context, dexUrl)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Prominent Out -> In Hero Flow Banner
+                                if (found.outSummary != null || found.inSummary != null) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = found.outSummary ?: "流出",
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = found.inSummary ?: "流入",
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = buyColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else if (found.digest != null && !found.digest.success) {
+                                    Text("原交易执行失败", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                                }
+
+                                // Wallet Balance & My Balance
+                                if (found.walletTokenBalance != null || found.myTokenBalance != null) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        found.walletTokenBalance?.let {
+                                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                                Text(
+                                                    text = "对方持仓 $it",
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                        }
+                                        found.myTokenBalance?.let {
+                                            Surface(shape = RoundedCornerShape(8.dp), color = colors.successContainer) {
+                                                Text(
+                                                    text = "我的持仓 $it",
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colors.success
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                found.note?.let { note ->
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Rounded.Info, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+
+                                if (found.signatures.isNotEmpty()) {
+                                    found.signatures.take(2).forEach { sig ->
+                                        Text(
+                                            text = "ABI 候选 · $sig",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
-                        if (buy) FilterChip(selected = state.preApprove, enabled = !state.busy,
-                            onClick = { desk.tradeOptions(unlimited, !state.preApprove, source) }, label = { Text("买后预授权") })
-                        val ready = !state.busy && amount.isNotBlank() && state.wallet != null
-                        val slippage = slip.toInt() * 100
-                        priceQuote?.let {
-                            Text(it.swap.label, style = MaterialTheme.typography.titleSmall)
-                            Text("${it.assetLabel} → ${it.receiptLabel}", style = MaterialTheme.typography.titleMedium)
-                            Text("最低到手 ${it.minimumLabel}", style = MaterialTheme.typography.bodySmall)
-                            if (it.options.size > 1) it.options.forEach { (provider, output) ->
-                                Text("$provider · $output", style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    // One-Hand Quick Trade Card
+                    if (found.token != null) item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.2.dp, (if (buy) buyColor else sellColor).copy(alpha = 0.35f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                // Inner/Outer + Buy/Sell segmented rows
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = inner,
+                                        enabled = found.inner != null && !state.busy,
+                                        onClick = { inner = true; priceQuote = null; amount = "" },
+                                        label = { Text(found.inner?.label ?: "内盘不可用", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    FilterChip(
+                                        selected = !inner,
+                                        enabled = !state.busy,
+                                        onClick = { inner = false; priceQuote = null; amount = "" },
+                                        label = { Text("外盘兑换") },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                }
+
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = buy,
+                                        enabled = !state.busy,
+                                        onClick = { buy = true; amount = ""; priceQuote = null },
+                                        label = { Text("买入", fontWeight = FontWeight.Bold) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = buyColor.copy(alpha = 0.18f),
+                                            selectedLabelColor = buyColor
+                                        )
+                                    )
+                                    FilterChip(
+                                        selected = !buy,
+                                        enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple", "static-words")),
+                                        onClick = { buy = false; amount = ""; priceQuote = null },
+                                        label = { Text("卖出", fontWeight = FontWeight.Bold) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = sellColor.copy(alpha = 0.18f),
+                                            selectedLabelColor = sellColor
+                                        )
+                                    )
+                                }
+
+                                if (!inner) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                        TradeMenu("路由 · ${source.display}", RouteSource.entries.map { it.display to it }, !state.busy) {
+                                            desk.tradeOptions(unlimited, state.preApprove, it); priceQuote = null
+                                        }
+                                        Text(
+                                            text = if (payment.isBlank()) "计价：${chain.symbol}" else "计价：${short(payment)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TradeField(payment, { payment = it.trim(); priceQuote = null; amount = "" }, "计价代币 CA（空为 ${chain.symbol}）", !state.busy)
+                                }
+
+                                val payAsset = if (inner) found.inner?.payment else payment.lowercase().ifBlank { NATIVE }
+                                val options = if (!buy) listOf("25%", "50%", "75%", "100%") else if (payAsset == NATIVE) chain.quickAmounts
+                                else chain.assetAmounts[payAsset].orEmpty()
+                                options.chunked(4).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        row.forEach { choice ->
+                                            FilterChip(
+                                                selected = amount == choice,
+                                                enabled = !state.busy,
+                                                onClick = { amount = choice; priceQuote = null },
+                                                label = { Text(choice, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold) },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                TradeField(
+                                    value = amount,
+                                    change = { amount = it; priceQuote = null },
+                                    label = if (buy) "买入金额 (${if (payAsset == NATIVE) chain.symbol else EvmChainAssets.knownTokenSymbol(chain.id, payAsset) ?: "代币"})" else "卖出数量或百分比",
+                                    enabled = !state.busy,
+                                    type = KeyboardType.Decimal
+                                )
+
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    TradeMenu("滑点 $slip%", listOf("100%" to "100", "20%" to "20", "10%" to "10", "5%" to "5", "1%" to "1"), !state.busy) {
+                                        slip = it; priceQuote = null
+                                    }
+                                    TradeMenu(if (gas == 13000) "快速 1.3×" else "标准", listOf("快速 1.3×" to 13000, "标准" to 10000), !state.busy) { gas = it }
+                                    TradeMenu(if (unlimited) "无限授权" else "精确授权", listOf("精确授权" to false, "无限授权" to true), !state.busy) {
+                                        desk.tradeOptions(it, state.preApprove, source)
+                                    }
+                                    if (buy) {
+                                        FilterChip(
+                                            selected = state.preApprove,
+                                            enabled = !state.busy,
+                                            onClick = { desk.tradeOptions(unlimited, !state.preApprove, source) },
+                                            label = { Text("买后预授权") },
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                    }
+                                }
+
+                                priceQuote?.let { q ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(q.swap.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            Text("${q.assetLabel} → ${q.receiptLabel}", style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                            Text("最低到手 ${q.minimumLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (q.options.size > 1) {
+                                                q.options.forEach { (provider, output) ->
+                                                    Text("$provider · $output", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                            if (q.approval) Text("首次交易将先广播代币授权", style = MaterialTheme.typography.labelSmall, color = colors.warning, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+
+                                val ready = !state.busy && amount.isNotBlank() && state.wallet != null
+                                val slippage = slip.toInt() * 100
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { desk.preview(found, inner, buy, amount, payment, slippage, source) { priceQuote = it } },
+                                        enabled = ready,
+                                        modifier = Modifier
+                                            .weight(0.9f)
+                                            .height(48.dp),
+                                        shape = RoundedCornerShape(13.dp)
+                                    ) { Text("查报价", fontWeight = FontWeight.SemiBold) }
+                                    Button(
+                                        onClick = { desk.place(found, inner, buy, amount, payment, slippage, gas, unlimited, source, state.preApprove) { orderResult = it } },
+                                        enabled = ready,
+                                        modifier = Modifier
+                                            .weight(1.3f)
+                                            .height(48.dp),
+                                        shape = RoundedCornerShape(13.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = if (buy) buyColor else sellColor)
+                                    ) {
+                                        Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (buy) "模拟并买入" else "模拟并卖出", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                orderResult?.let { out ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.successContainer
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${out.status.display()} · ${short(out.hash)}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.success
+                                            )
+                                            TextButton(onClick = { section = "订单" }) { Text("查看订单") }
+                                        }
+                                    }
+                                }
                             }
-                            if (it.approval) Text("需要代币授权", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { desk.preview(found, inner, buy, amount, payment, slippage, source) { priceQuote = it } },
-                                enabled = ready, modifier = Modifier.weight(1f)) { Text("查报价") }
-                            Button(onClick = { desk.place(found, inner, buy, amount, payment, slippage, gas, unlimited, source, state.preApprove) { orderResult = it } },
-                                enabled = ready, modifier = Modifier.weight(1f)) { Text(if (buy) "买入" else "卖出") }
-                        }
-                        orderResult?.let { out ->
-                            Text("${out.status.display()} · ${short(out.hash)}")
-                            TextButton(onClick = { section = "订单" }) { Text("查看订单") }
                         }
                     }
                 }
             }
+
             "持仓" -> {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(onClick = { desk.holdings(chain) { holdings = it } }, enabled = state.wallet != null && !state.busy) {
-                            Icon(Icons.Rounded.Refresh, "刷新持仓")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(selected = filterSmall, onClick = { filterSmall = !filterSmall }, label = { Text("≥ $0.10") })
+                                    FilterChip(selected = showUnpriced, onClick = { showUnpriced = !showUnpriced }, label = { Text("未估值") })
+                                }
+                                OutlinedButton(
+                                    onClick = { desk.holdings(chain) { holdings = it } },
+                                    enabled = state.wallet != null && !state.busy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("刷新")
+                                }
+                            }
+                            holdings?.let {
+                                Text(it.native, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(it.source + if (it.partial) " · 部分覆盖" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = token,
+                                    onValueChange = { token = it.trim(); inputsChanged() },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !state.busy,
+                                    label = { Text("自选代币 CA") }
+                                )
+                                TextButton(onClick = { desk.track(chain.id, token) }, enabled = !state.busy && token.isNotBlank()) { Text("加入") }
+                            }
                         }
-                        FilterChip(selected = filterSmall, onClick = { filterSmall = !filterSmall }, label = { Text("≥ $0.10") })
-                        FilterChip(selected = showUnpriced, onClick = { showUnpriced = !showUnpriced }, label = { Text("未估值") })
-                    }
-                    TradeField(token, { token = it.trim(); inputsChanged() }, "自选代币 CA", !state.busy)
-                    TextButton(onClick = { desk.track(chain.id, token) }, enabled = !state.busy && token.isNotBlank()) { Text("加入自选") }
-                    holdings?.let {
-                        Text(it.native, style = MaterialTheme.typography.titleLarge)
-                        Text(it.source + if (it.partial) " · 部分覆盖" else "", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 val rows = holdings?.tokens.orEmpty().filter {
                     it.usd?.let { usd -> !filterSmall || usd >= java.math.BigDecimal("0.10") } ?: showUnpriced
                 }
                 items(rows, key = { it.address }) { row ->
-                    Column {
-                        Text(row.balance, style = MaterialTheme.typography.titleMedium)
-                        Text(listOfNotNull(short(row.address), row.usd?.let { "$" + it.setScale(2, java.math.RoundingMode.HALF_UP) }).joinToString(" · "))
-                        Row {
-                            TextButton(onClick = {
-                                section = "交易"; token = row.address; tx = ""; sourceWallet = ""; buy = false; amount = ""; inputsChanged()
-                                inspect(chain, TradeInput(chain.id, "", row.address, ""))
-                            }, enabled = !state.busy) { Text("卖出") }
-                            TextButton(onClick = { desk.untrack(chain.id, row.address) }, enabled = !state.busy) { Text("移出自选") }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.balance, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = listOfNotNull(short(row.address), row.usd?.let { "$" + it.setScale(2, java.math.RoundingMode.HALF_UP) }).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button(
+                                    onClick = {
+                                        section = "交易"; token = row.address; tx = ""; sourceWallet = ""; buy = false; amount = ""; inputsChanged()
+                                        inspect(chain, TradeInput(chain.id, "", row.address, ""))
+                                    },
+                                    enabled = !state.busy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = sellColor),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { Text("卖出") }
+                                TextButton(onClick = { desk.untrack(chain.id, row.address) }, enabled = !state.busy) { Text("移除") }
+                            }
                         }
-                        HorizontalDivider()
                     }
                 }
             }
+
             else -> {
-                if (state.orders.isEmpty()) item { Text("暂无本机订单", style = MaterialTheme.typography.bodyMedium) }
+                if (state.orders.isEmpty()) item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Text(
+                            text = "暂无本机订单",
+                            modifier = Modifier.padding(20.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 items(state.orders, key = { "${it.chainId}:${it.hash}" }) { row ->
-                    Column {
-                        Text("${row.action.orderAction()} · ${row.status.display()}", style = MaterialTheme.typography.titleMedium)
-                        Row {
-                            Text("${state.chains.find { it.id == row.chainId }?.name ?: row.chainId} · ${short(row.hash)}", modifier = Modifier.weight(1f))
-                            IconButton(onClick = { clip.setText(AnnotatedString(row.hash)) }) { Icon(Icons.Rounded.ContentCopy, "复制哈希") }
-                        }
-                        Row {
-                            if (!row.terminal) TextButton(onClick = { desk.updateOrder(row, "refresh") }, enabled = !state.busy) { Text("查询") }
-                            if (row.uncertain) TextButton(onClick = { desk.updateOrder(row, "retry") },
-                                enabled = !state.busy && state.wallet.equals(row.wallet, true)) { Text("重发原单") }
-                            if (row.status == OrderStatus.PENDING && state.wallet.equals(row.wallet, true)) {
-                                TextButton(onClick = { desk.updateOrder(row, "speedup", gas) }, enabled = !state.busy) { Text("加速") }
-                                TextButton(onClick = { cancel = row }, enabled = !state.busy) { Text("取消交易") }
+                    val statusColor = when (row.status) {
+                        OrderStatus.CONFIRMED -> colors.success
+                        OrderStatus.REVERTED -> MaterialTheme.colorScheme.error
+                        OrderStatus.PENDING -> colors.info
+                        else -> colors.warning
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${row.action.orderAction()} · ${state.chains.find { it.id == row.chainId }?.name ?: row.chainId}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Surface(shape = RoundedCornerShape(7.dp), color = statusColor.copy(alpha = 0.14f)) {
+                                    Text(row.status.display(), modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = statusColor)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(short(row.hash), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    CompactIconBox(Icons.Rounded.ContentCopy, "复制哈希") {
+                                        copyToClipboard(context, "TxHash", row.hash)
+                                    }
+                                    val txUrl = EvmChainAssets.explorerTxUrl(row.chainId, row.hash)
+                                    if (txUrl.isNotEmpty()) {
+                                        CompactIconBox(Icons.Rounded.OpenInNew, "浏览器") {
+                                            openUrlInBrowser(context, txUrl)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!row.terminal) TextButton(onClick = { desk.updateOrder(row, "refresh") }, enabled = !state.busy) { Text("查询") }
+                                if (row.uncertain) TextButton(
+                                    onClick = { desk.updateOrder(row, "retry") },
+                                    enabled = !state.busy && state.wallet.equals(row.wallet, true)
+                                ) { Text("重发原单") }
+                                if (row.status == OrderStatus.PENDING && state.wallet.equals(row.wallet, true)) {
+                                    TextButton(onClick = { desk.updateOrder(row, "speedup", gas) }, enabled = !state.busy) { Text("加速") }
+                                    TextButton(onClick = { cancel = row }, enabled = !state.busy) { Text("取消交易", color = MaterialTheme.colorScheme.error) }
+                                }
                             }
                         }
-                        HorizontalDivider()
                     }
                 }
             }
         }
-        item { androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp)) }
+        item { Spacer(Modifier.height(10.dp)) }
     }
     if (config) ChainDialog(desk, chain, state.busy) { config = false }
     if (relay) RelayDialog(desk, state.busy) { relay = false }
@@ -435,23 +976,18 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
 @Composable private fun TradeField(value: String, change: (String) -> Unit, label: String, enabled: Boolean,
                                     type: KeyboardType = KeyboardType.Ascii) {
     OutlinedTextField(value, change, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
-        label = { Text(label) }, keyboardOptions = KeyboardOptions(keyboardType = type))
+        label = { Text(label) }, keyboardOptions = KeyboardOptions(keyboardType = type), shape = RoundedCornerShape(12.dp))
 }
 @Composable private fun <T> TradeMenu(label: String, options: List<Pair<String, T>>, enabled: Boolean, onPick: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
-        TextButton(onClick = { expanded = true }, enabled = enabled) { Text(label) }
+    Box {
+        TextButton(onClick = { expanded = true }, enabled = enabled) { Text(label, fontWeight = FontWeight.SemiBold) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (name, value) -> DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onPick(value) }) }
         }
     }
 }
-@Composable private fun AssetAddress(value: String) {
-    val clip = LocalClipboardManager.current
-    TextButton(onClick = { clip.setText(AnnotatedString(value)) }) { Text(short(value)) }
-}
 private fun short(value: String) = if (value.length > 16) value.take(8) + "…" + value.takeLast(6) else value
-private fun Int.flowLabel() = if (this > 0) "收到" else "支出"
 private fun String.orderAction() = when (this) {
     "buy" -> "买入"; "sell" -> "卖出"; "approve" -> "授权"; "cancel" -> "取消"; "speedup" -> "加速"; else -> this
 }

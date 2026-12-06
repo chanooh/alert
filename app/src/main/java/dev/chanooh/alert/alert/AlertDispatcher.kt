@@ -46,6 +46,24 @@ class AlertDispatcher(private val context: Context) {
             return DispatchResult.DUPLICATE
         }
 
+        AlertHistoryStore.init(context)
+        val priorHistory = AlertHistoryStore.history.value
+        val incomingPreview = AlertHistoryItem(
+            id = event.id,
+            level = event.level,
+            title = event.title,
+            message = event.message,
+            createdAt = event.createdAt,
+            acknowledged = false,
+            read = false,
+            trade = event.trade,
+            walletSummary = summary
+        )
+        val digest = AlertSummaryDigest.parse(incomingPreview)
+        val suppressRepeatAlert = event.level != AlertLevel.CRITICAL &&
+            AlertSummaryDigest.shouldSuppressSystemNotification(incomingPreview, priorHistory)
+        val notificationSummary = summary ?: digest.takeIf { it.isWalletMonitorAlert }?.compactNotificationLine()?.takeIf { it.isNotBlank() }
+
         AlertHistoryStore.record(context, event, summary)
         val silent = settings.isEffectivelySilent()
 
@@ -61,24 +79,30 @@ class AlertDispatcher(private val context: Context) {
                     }
                 }
                 AlertLevel.URGENT -> {
-                    UrgentAlertService.start(
-                        context = context,
-                        title = event.title,
-                        message = event.message,
-                        volumePercent = settings.criticalVolumePercent,
-                        silentMode = silent,
-                        eventId = event.id
-                    )
+                    if (!suppressRepeatAlert) {
+                        UrgentAlertService.start(
+                            context = context,
+                            title = event.title,
+                            message = notificationSummary ?: event.message,
+                            volumePercent = settings.criticalVolumePercent,
+                            silentMode = silent,
+                            eventId = event.id
+                        )
+                    }
                     AckWorker.acknowledge(context, event.id)
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
                 AlertLevel.WARNING -> {
-                    showNotification(event, NotificationManager.IMPORTANCE_DEFAULT, vibrate = !silent, summary = summary)
+                    if (!suppressRepeatAlert) {
+                        showNotification(event, NotificationManager.IMPORTANCE_DEFAULT, vibrate = !silent, summary = notificationSummary)
+                    }
                     AckWorker.acknowledge(context, event.id)
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
                 AlertLevel.INFO -> {
-                    showNotification(event, NotificationManager.IMPORTANCE_LOW, vibrate = false, summary = summary)
+                    if (!suppressRepeatAlert) {
+                        showNotification(event, NotificationManager.IMPORTANCE_LOW, vibrate = false, summary = notificationSummary)
+                    }
                     AckWorker.acknowledge(context, event.id)
                     AlertHistoryStore.markAcknowledged(context, listOf(event.id))
                 }
