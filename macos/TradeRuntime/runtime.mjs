@@ -19,19 +19,44 @@ import { decodeCatalog } from './signature-catalog.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function name() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const withdrawalTopic = id('Withdrawal(address,uint256)').toLowerCase();
+const SWAP_TOPICS = new Set([
+  'Swap(address,uint256,uint256,uint256,uint256,address)',
+  'Swap(address,address,int256,int256,uint160,uint128,int24)',
+  'Swap(address,address,int256,int256,uint160,uint128,int24,uint128,uint128)',
+  'Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)',
+].map(s => id(s).toLowerCase()));
+const digestEventsIface = new Interface([
+  'event OrderRecord(address fromToken,address toToken,address sender,uint256 fromAmount,uint256 returnAmount)',
+  'event Swap(bytes32 indexed id,address indexed sender,int128 amount0,int128 amount1,uint160 sqrtPriceX96,uint128 liquidity,int24 tick,uint24 fee)',
+  'event TokenPurchase(address token,address account,uint256 price,uint256 amount,uint256 cost,uint256 fee,uint256 offers,uint256 funds)',
+  'event TokenBought(uint256 ts,address token,address buyer,uint256 amount,uint256 cost,uint256 fee,uint256 postPrice)',
+]);
+const orderRecordTopic = id('OrderRecord(address,address,address,uint256,uint256)').toLowerCase();
+const v4SwapTopic = id('Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)').toLowerCase();
+const fourPurchaseTopic = id('TokenPurchase(address,address,uint256,uint256,uint256,uint256,uint256,uint256)').toLowerCase();
+const flapBoughtTopic = id('TokenBought(uint256,address,address,uint256,uint256,uint256,uint256)').toLowerCase();
+const NATIVE_SENTINEL = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 const WRAPPED_NATIVE_BY_CHAIN = {
   1: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
   56: '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c',
+  196: '0xe538905cf8410324e03a5a23c1c177a474d59b2b',
+  999: '0x5555555555555555555555555555555555555555',
+  4663: '0x0bd7d308f8e1639fab988df18a8011f41eacad73',
   8453: '0x4200000000000000000000000000000000000006',
   42161: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1',
-  43114: '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7'
+  43114: '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7',
+  99901: '0xba876237b0f021a6c6d852d6c26e107997cc5e81',
 };
 const QUOTE_TOKENS_BY_CHAIN = {
-  1: new Set(['0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', '0xdac17f958d2ee523a2206206994597c13d831ec7']),
+  1: new Set(['0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', '0xdac17f958d2ee523a2206206994597c13d831ec7', '0x6b175474e89094c44da98b954eedeac495271d0f']),
   56: new Set(['0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', '0x55d398326f99059ff775485246999027b3197955', '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', '0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d']),
+  196: new Set(['0xe538905cf8410324e03a5a23c1c177a474d59b2b', '0x1e4a5963abfd975d8c9021ce480b42188849d41d', '0x74b7f16337b8972027f6196a17a631ac6de26d22']),
+  999: new Set(['0x5555555555555555555555555555555555555555', '0xb88339cb7199b77e23db6e890353e22632ba630f']),
+  4663: new Set(['0x0bd7d308f8e1639fab988df18a8011f41eacad73', '0x5fc5360d0400a0fd4f2af552add042d716f1d168']),
   8453: new Set(['0x4200000000000000000000000000000000000006', '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913']),
-  42161: new Set(['0x82af49447d8a07e3bd95bd0d56f35241523fbab1', '0xaf88d065e77c8cc2239327c5edb3a432268e5831']),
-  43114: new Set(['0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7', '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e'])
+  42161: new Set(['0x82af49447d8a07e3bd95bd0d56f35241523fbab1', '0xaf88d065e77c8cc2239327c5edb3a432268e5831', '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9']),
+  43114: new Set(['0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7', '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e', '0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7']),
+  99901: new Set(['0xba876237b0f021a6c6d852d6c26e107997cc5e81']),
 };
 const NATIVE_SYMBOL_BY_CHAIN = { 1: 'ETH', 56: 'BNB', 8453: 'ETH', 42161: 'ETH', 43114: 'AVAX', 196: 'OKB', 999: 'HYPE', 4663: 'ETH', 5042: 'USDC', 99901: 'HYPE', 33002: 'ZRO' };
 const hex = n => `0x${BigInt(n).toString(16)}`;
@@ -317,10 +342,19 @@ export class TradeRuntime {
     const net = new Map();
     const wrapped = WRAPPED_NATIVE_BY_CHAIN[chainId];
     let unwrappedNative = 0n;
+    let hasSwapEvent = false;
+    let sawWrappedTransfer = false;
+    let okxNativeReturn = 0n;
+    let okxFromToken = '';
+    let okxFromAmount = 0n;
+    let curveNativeCost = 0n;
+    const v4Swaps = [];
     for (const log of receipt.logs ?? []) {
       const topic0 = log.topics?.[0]?.toLowerCase();
+      if (SWAP_TOPICS.has(topic0)) hasSwapEvent = true;
       if (topic0 === transferTopic && log.topics?.length === 3 && /^0x[0-9a-fA-F]{64}$/.test(log.data ?? '')) {
         const asset = getAddress(log.address).toLowerCase();
+        if (wrapped && asset === wrapped) sawWrappedTransfer = true;
         const from = `0x${log.topics[1].slice(-40)}`.toLowerCase();
         const to = `0x${log.topics[2].slice(-40)}`.toLowerCase();
         const amt = BigInt(log.data);
@@ -329,6 +363,27 @@ export class TradeRuntime {
         }
       } else if (wrapped && log.address?.toLowerCase() === wrapped && topic0 === withdrawalTopic && /^0x[0-9a-fA-F]{64}$/.test(log.data ?? '')) {
         unwrappedNative += BigInt(log.data);
+      } else if (topic0 === orderRecordTopic) {
+        try {
+          const parsed = digestEventsIface.parseLog(log);
+          if (parsed?.name === 'OrderRecord' && parsed.args.sender.toLowerCase() === actor && parsed.args.toToken.toLowerCase() === NATIVE_SENTINEL && parsed.args.returnAmount > 0n) {
+            okxFromToken = parsed.args.fromToken.toLowerCase();
+            okxFromAmount = parsed.args.fromAmount;
+            okxNativeReturn = parsed.args.returnAmount;
+            hasSwapEvent = true;
+          }
+        } catch {}
+      } else if (topic0 === v4SwapTopic) {
+        try {
+          const parsed = digestEventsIface.parseLog(log);
+          if (parsed?.name === 'Swap') v4Swaps.push({ a0: parsed.args.amount0, a1: parsed.args.amount1 });
+        } catch {}
+      } else if (topic0 === fourPurchaseTopic || topic0 === flapBoughtTopic) {
+        try {
+          const parsed = digestEventsIface.parseLog(log);
+          const buyer = (parsed?.args.account ?? parsed?.args.buyer ?? '').toLowerCase();
+          if (buyer === actor && parsed?.args.cost > 0n) curveNativeCost += parsed.args.cost;
+        } catch {}
       }
     }
     const positives = [...net].filter(([, v]) => v > 0n);
@@ -353,10 +408,13 @@ export class TradeRuntime {
     };
     let outLeg = null;
     let inLeg = null;
+    let v4NativeIn = 0n;
     const nativeDelta=await trace;
     if (nativeDelta!=null&&nativeDelta<0n) outLeg = formatLeg('native', -nativeDelta);
-    else if (nativeDelta==null && txValue > 0n && actor===tx.from?.toLowerCase() && receipt.status!=='0x0') outLeg = formatLeg('native', txValue, true);
-    else if (negatives.length) {
+    else if (nativeDelta==null && txValue > 0n && actor===tx.from?.toLowerCase() && receipt.status!=='0x0') {
+      if (curveNativeCost > 0n && curveNativeCost <= txValue) outLeg = formatLeg('native', curveNativeCost, false);
+      else outLeg = formatLeg('native', txValue, true);
+    } else if (negatives.length) {
       const primaryOut = negatives.find(([a]) => a === targetToken) ?? negatives[0];
       outLeg = formatLeg(primaryOut[0], primaryOut[1]);
     }
@@ -365,8 +423,25 @@ export class TradeRuntime {
       inLeg = formatLeg(primaryIn[0], primaryIn[1]);
     } else if (nativeDelta!=null && nativeDelta>0n) {
       inLeg = formatLeg('native', nativeDelta);
-    } else if (nativeDelta==null && txValue === 0n && negatives.length && unwrappedNative > 0n) {
-      inLeg = formatLeg('native', unwrappedNative, true);
+    } else if (nativeDelta==null && txValue === 0n && negatives.length === 1) {
+      const [spentAddr, spentAmt] = negatives[0];
+      if (okxNativeReturn > 0n && okxFromToken === spentAddr && okxFromAmount === spentAmt) {
+        inLeg = formatLeg('native', okxNativeReturn, false);
+      } else if (unwrappedNative > 0n) {
+        inLeg = formatLeg('native', unwrappedNative, true);
+      } else if (v4Swaps.length === 1) {
+        const { a0, a1 } = v4Swaps[0];
+        if (a0 === -spentAmt && a1 > 0n) v4NativeIn = a1;
+        else if (a1 === -spentAmt && a0 > 0n) v4NativeIn = a0;
+        if (v4NativeIn > 0n) inLeg = formatLeg('native', v4NativeIn, false);
+      } else if (v4Swaps.length > 1 && sawWrappedTransfer) {
+        const first = v4Swaps[0], last = v4Swaps.at(-1);
+        if (first.a0 === -spentAmt || first.a1 === -spentAmt) {
+          if (last.a0 > 0n && last.a1 < 0n) v4NativeIn = last.a0;
+          else if (last.a1 > 0n && last.a0 < 0n) v4NativeIn = last.a1;
+          if (v4NativeIn > 0n) inLeg = formatLeg('native', v4NativeIn, false);
+        }
+      }
     }
     let walletTokenBalance = null;
     let myTokenBalance = null;
@@ -398,7 +473,11 @@ export class TradeRuntime {
       note: readOnly ? [
         receipt.status==='0x0'?'交易执行失败':null,
         selector ? (()=>{const candidates=[...new Set((tx.input.length<=16384?decodeCatalog(tx.input):[]).map(match=>match.signature))];
-          return candidates.length===1?`ABI 候选：${candidates[0]}`:candidates.length>1?`ABI 签名冲突（${candidates.length} 个候选）`:'未匹配本地 ABI';})():null,
+          if (candidates.length===1) return `ABI 候选：${candidates[0]}`;
+          if (candidates.length>1) return `ABI 签名冲突（${candidates.length} 个候选）`;
+          return (hasSwapEvent || (outLeg && inLeg)) ? null : '未匹配本地 ABI';})():null,
+        v4NativeIn>0n?'原生币流入来自 V4 Swap 事件':null,
+        okxNativeReturn>0n&&!inLeg?.estimated&&!nativeDelta?'原生币流入来自 OKX 路由事件':null,
         unwrappedNative>0n&&inLeg?.estimated?'原生币流入为解包估算，未核实最终收款方':null,
         txValue>0n&&outLeg?.estimated?'原生币为交易附带金额，未扣退款':null,
       ].filter(Boolean).join(' · '):undefined

@@ -92,3 +92,59 @@ test('Solana digest rotates past an unrelated network; signature and large SPL a
   assert.equal(sourceCalls,1);
   await assert.rejects(r.txDigest({...opts,blockHeight:43}),{code:'SOURCE_NOT_FOUND'});
 });
+
+test('EVM digest resolves V4 single/multi-hop native sells, OKX OrderRecord, and suppresses ABI noise on swaps',async()=>{
+  const coder=AbiCoder.defaultAbiCoder();
+  const wallet=addr('a'), target=addr('b'), token=addr('c'), blockHash=hash('d'), txHash=hash('e');
+  const transferSig=id('Transfer(address,address,uint256)');
+  const v4Sig=id('Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)');
+  const orderSig=id('OrderRecord(address,address,address,uint256,uint256)');
+  const makeRuntime=(tx,receipt)=>new TradeRuntime({loadSigner:()=>assert.fail('no signer'),createReadPool:()=>({
+    call:async(method,params)=>{
+      if(method==='eth_getTransactionByHash') return tx;
+      if(method==='eth_getTransactionReceipt') return receipt;
+      if(method==='eth_call') {
+        if(params[0].data===id('decimals()').slice(0,10)) return coder.encode(['uint8'],[18]);
+        if(params[0].data===id('symbol()').slice(0,10)) return coder.encode(['string'],['YIELD']);
+        if(params[0].data===id('name()').slice(0,10)) return coder.encode(['string'],['Yield']);
+      }
+      throw Error(method);
+    }
+  })});
+
+  // 1. Robinhood V4 native sell
+  const rhTx={hash:txHash,blockHash,from:wallet,to:target,value:'0x0',input:'0x3593564c00'};
+  const rhRc={transactionHash:txHash,blockHash,blockNumber:'0x20',status:'0x1',logs:[
+    {address:token,topics:[transferSig,topic(wallet),topic(target)],data:coder.encode(['uint256'],[5000000000000000000n])},
+    {address:addr('9'),topics:[v4Sig,hash('1'),topic(target)],data:coder.encode(['int128','int128','uint160','uint128','int24','uint24'],[250000000000000000n,-5000000000000000000n,1n,1n,0,3000])},
+  ]};
+  const rhDigest=await makeRuntime(rhTx,rhRc).txDigest({chainId:4663,txHash,wallet,rpcUrls:['https://unit.example'],blockHash,blockHeight:32});
+  assert.equal(rhDigest.inLeg.symbol,'ETH');
+  assert.equal(rhDigest.inLeg.amount,'0.25');
+  assert.equal(rhDigest.inLeg.estimated,false);
+  assert.ok(!rhDigest.note.includes('未匹配本地 ABI'));
+
+  // 2. Elysium multi-hop V4 native sell with WHYPE transfer
+  const whype='0xba876237b0f021a6c6d852d6c26e107997cc5e81';
+  const elRc={transactionHash:txHash,blockHash,blockNumber:'0x20',status:'0x1',logs:[
+    {address:token,topics:[transferSig,topic(wallet),topic(target)],data:coder.encode(['uint256'],[10000000000000000000n])},
+    {address:addr('9'),topics:[v4Sig,hash('1'),topic(target)],data:coder.encode(['int128','int128','uint160','uint128','int24','uint24'],[-10000000000000000000n,300n,1n,1n,0,3000])},
+    {address:addr('9'),topics:[v4Sig,hash('2'),topic(target)],data:coder.encode(['int128','int128','uint160','uint128','int24','uint24'],[4000000000000000000n,-290n,1n,1n,0,3000])},
+    {address:whype,topics:[transferSig,topic(addr('9')),topic(target)],data:coder.encode(['uint256'],[4000000000000000000n])},
+  ]};
+  const elDigest=await makeRuntime({...rhTx,input:'0x4d819a2a00'},elRc).txDigest({chainId:99901,txHash,wallet,rpcUrls:['https://unit.example'],blockHash,blockHeight:32});
+  assert.equal(elDigest.inLeg.symbol,'HYPE');
+  assert.equal(elDigest.inLeg.amount,'4.0');
+  assert.ok(!elDigest.note.includes('未匹配本地 ABI'));
+
+  // 3. Robinhood OKX OrderRecord sell
+  const okxRc={transactionHash:txHash,blockHash,blockNumber:'0x20',status:'0x1',logs:[
+    {address:token,topics:[transferSig,topic(wallet),topic(target)],data:coder.encode(['uint256'],[2000000000000000000n])},
+    {address:target,topics:[orderSig],data:coder.encode(['address','address','address','uint256','uint256'],[token,'0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',wallet,2000000000000000000n,100000000000000000n])},
+  ]};
+  const okxDigest=await makeRuntime({...rhTx,input:'0x0c307f7600'},okxRc).txDigest({chainId:4663,txHash,wallet,rpcUrls:['https://unit.example'],blockHash,blockHeight:32});
+  assert.equal(okxDigest.inLeg.symbol,'ETH');
+  assert.equal(okxDigest.inLeg.amount,'0.1');
+  assert.equal(okxDigest.inLeg.estimated,false);
+  assert.ok(!okxDigest.note.includes('未匹配本地 ABI'));
+});

@@ -97,8 +97,16 @@ struct SettingsSheetView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Alert · Mac 设置")
-                    .font(.system(size: 16, weight: .bold))
+                HStack(spacing: 8) {
+                    Text("Alert · Mac 设置")
+                        .font(.system(size: 16, weight: .bold))
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                }
                 Spacer()
                 Picker("", selection: $activeTab) {
                     ForEach(SettingsTabSection.allCases) { tab in
