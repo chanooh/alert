@@ -83,4 +83,39 @@ class StaticBuyInferenceTest {
         wrongBlock = true
         assertNull(StaticBuyInference.discover(token, source, rpc))
     }
+
+    @Test fun discoversDirectLaunchpadBuyThroughProxyBypass() {
+        val rhRouter = "0x32a00df7c511a882f3a7a18bcd69367880239726"
+        val botProxy = "0x" + "88".repeat(20)
+        val blockHash = "0x" + "77".repeat(32)
+        val proxyHash = "0x" + "aa".repeat(32)
+        val directHash = "0x" + "bb".repeat(32)
+        fun transfer(asset: String, from: String, to: String, value: Long) = JSONObject().put("address", asset).put("topics", JSONArray()
+            .put(topic("Transfer(address,address,uint256)")).put("0x" + addr(from)).put("0x" + addr(to))).put("data", "0x" + uint(value))
+        val proxyTx = JSONObject().put("hash", proxyHash).put("from", wallet).put("to", botProxy)
+            .put("value", "0x64").put("input", "0xdeadbeef").put("blockNumber", "0x64").put("blockHash", blockHash)
+        val proxyReceipt = JSONObject().put("transactionHash", proxyHash).put("status", "0x1")
+            .put("blockNumber", "0x64").put("blockHash", blockHash).put("logs", JSONArray().put(transfer(token, rhRouter, wallet, 500)))
+        val proxyDigest = EvmTransactionDigest.parse(proxyTx, proxyReceipt, wallet, 4663L)
+
+        val directTx = JSONObject().put("hash", directHash).put("from", other).put("to", rhRouter)
+            .put("value", "0xc8").put("input", call("buyExactIn(address,uint256)", addr(token), uint(1)))
+            .put("blockNumber", "0x64").put("blockHash", blockHash)
+        val directReceipt = JSONObject().put("transactionHash", directHash).put("status", "0x1")
+            .put("blockNumber", "0x64").put("blockHash", blockHash).put("logs", JSONArray().put(transfer(token, rhRouter, other, 900)))
+        val rpc = EvmWalletRpc(EvmRpcClient(URL("https://mock.invalid")) { _, bytes, _ ->
+            val request = JSONObject(bytes.toString(Charsets.UTF_8))
+            val result = when (request.getString("method")) {
+                "eth_getBlockByNumber" -> JSONObject().put("number", "0x64").put("hash", blockHash).put("transactions", JSONArray().put(proxyTx).put(directTx))
+                "eth_getTransactionReceipt" -> directReceipt
+                else -> "0x"
+            }
+            TradeHttpClient.Response(200, JSONObject().put("jsonrpc", "2.0").put("id", request.getLong("id"))
+                .put("result", result).toString().toByteArray(), "fixture")
+        })
+        val market = requireNotNull(StaticBuyInference.discoverProxyBypass(4663L, token, proxyDigest, rpc))
+        assertEquals("rh", market.inner?.protocol)
+        assertEquals(rhRouter, market.inner?.router)
+        assertTrue(market.label.contains("直连内盘"))
+    }
 }

@@ -94,6 +94,66 @@ internal object StaticBuyInference {
         }.getOrNull()
     }
 
+    private val createBuySelectors = setOf(
+        "launchAndBuy(string,string,string)", "launchAndBuy(string,string,string,uint256)",
+        "createAndBuy(string,string,string)", "createAndBuy(string,string,string,uint256)",
+        "createTokenAndBuy(string,string,string)", "createTokenAndBuy(string,string,string,uint256)"
+    ).map { call(it).take(10) }.toSet()
+
+    /**
+     * Proxy-bypass ordinary buy discovery (aligned with Mac TradeRuntime v1.3.0):
+     * When a monitored wallet buys through a private proxy/bot contract, inspect nearby
+     * blocks for direct buys targeting the actual token-sender launchpad contract.
+     */
+    fun discoverProxyBypass(
+        chainId: Long,
+        token: String,
+        original: EvmTransactionDigest,
+        rpc: EvmWalletRpc,
+        catalog: TradeCatalog? = null
+    ): Market? {
+        if (!original.success || original.hasSwapEvent || original.blockNumber.isEmpty()) return null
+        val senders = original.tokenSenders[token].orEmpty().toSet()
+        if (senders.isEmpty()) return null
+        return runCatching {
+            val height = EvmRpcClient.quantity(original.blockNumber)
+            val routes = TradeRoutes(rpc, chainId)
+            var inspected = 0
+            val blockNums = listOf(height, height - BigInteger.ONE, height + BigInteger.ONE)
+                .filter { it.signum() >= 0 }.distinct()
+            for (n in blockNums) {
+                if (inspected >= 4) break
+                val number = "0x" + n.toString(16)
+                val block = rpc.rpc.call("eth_getBlockByNumber", JSONArray().put(number).put(true)) as? JSONObject ?: continue
+                if (!SnapshotAnchor.validBlock(block) || !block.optString("number").equals(number, true)) continue
+                val blockHash = block.optString("hash")
+                val transactions = block.optJSONArray("transactions") ?: continue
+                for (i in 0 until transactions.length()) {
+                    if (inspected >= 4) break
+                    val tx = transactions.optJSONObject(i) ?: continue
+                    val target = tx.optString("to").lowercase()
+                    val hash = tx.optString("hash").lowercase()
+                    val input = tx.optString("input")
+                    val sel = if (input.length >= 10) input.take(10).lowercase() else ""
+                    if (target !in senders || hash == original.transactionHash || !hash.matches(Regex("0x[0-9a-f]{64}")) ||
+                        sel in createBuySelectors || !tx.optString("blockHash").equals(blockHash, true) ||
+                        !tx.optString("blockNumber").equals(number, true)) continue
+                    inspected++
+                    val receipt = rpc.rpc.call("eth_getTransactionReceipt", JSONArray().put(hash)) as? JSONObject ?: continue
+                    if (!receipt.optString("blockHash").equals(blockHash, true) || !receipt.optString("blockNumber").equals(number, true)) continue
+                    val candidate = runCatching { EvmTransactionDigest.parse(tx, receipt, tx.optString("from"), chainId) }.getOrNull() ?: continue
+                    val found = routes.inner(token, candidate)
+                        ?: catalog?.let { runCatching { it.infer(token, candidate) }.getOrNull() }
+                    if (found != null) {
+                        val label = if (found.label.contains("直连内盘")) found.label else "${found.label} (直连内盘)"
+                        return@runCatching found.copy(label = label)
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     internal fun hasSelector(code: String, selector: String): Boolean {
         if (!EvmRpcClient.hexBytes(code, 1, 131072) || !selector.matches(Regex("(?i)0x[0-9a-f]{8}"))) return false
         val bytes = code.substring(2)

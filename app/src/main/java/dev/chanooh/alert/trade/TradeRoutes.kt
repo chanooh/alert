@@ -23,21 +23,28 @@ private data class V2(val label: String, val router: String, val factory: String
 private val v2 = mapOf(
     1L to V2("Uniswap V2", "0x7a250d5630b4cf539739df2c5dacb4c659f2488d", "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"),
     56L to V2("PancakeSwap V2", "0x10ed43c718714eb63d5aa57b78b54704e256024e", "0xca143ce32fe78f1f7019d7d551a6402fc5350c73", "0x55d398326f99059ff775485246999027b3197955"),
+    999L to V2("HyperSwap V2", "0xb4a9c4e6ea8e2191d2fa5b380452a634fb21240a", "0x724412c00059bf7d6ee7d4a1d0d5cd4de3ea1c48", "0xb88339cb7199b77e23db6e890353e22632ba630f"),
     8453L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x8909dc15e40173ff4699343b6eb8132c65e18ec6", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
     42161L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0xf1d7cc64fb4452f05c498126312ebe29f30fbcf9", "0xaf88d065e77c8cc2239327c5edb3a432268e5831"),
-    43114L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c"),
-    196L to V2("Uniswap V2", "0x182a927119d56008d921126764bf884221b10f59", "0xdf38f24fe153761634be942f9d859f3dba857e95"),
-    4663L to V2("Uniswap V2", "0x89e5db8b5aa49aa85ac63f691524311aeb649eba", "0x8bceaa40b9acdfaedf85adf4ff01f5ad6517937f"),
-    999L to V2("Uniswap V2", "0x1f7d7550b1b028f7571e69a784071f0205fd2efa", "0x89e5db8b5aa49aa85ac63f691524311aeb649eba"),
-    99901L to V2("Uniswap V2", "0xe783de89a7f0408687f051e3e6d0beb62719ebad", "0xbbbcc62853a5fa27b93d6bab3e6f7ce841e25df2")
+    43114L to V2("Uniswap V2", "0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24", "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c", "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e")
 )
 
-private data class V3(val router: String, val quoter: String, val factory: String, val wrapped: String, val pancake: Boolean = false)
+private data class V3(
+    val label: String,
+    val router: String,
+    val quoter: String,
+    val factory: String,
+    val wrapped: String,
+    val fees: List<Int> = listOf(100, 500, 3000, 10000),
+    val v1Router: Boolean = false
+)
 private val v3 = mapOf(
-    1L to V3("0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45", "0x61ffe014ba17989e743c5f6cb21bf9697530b21e", "0x1f98431c8ad98523631ae4a59f267346ea31f984", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"),
-    56L to V3("0x1b81d678ffb9c0263b24a97847620c99d213eb14", "0xb048bbc1ee6b733fffcfb9e9cef7375518e25997", "0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865", "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", true),
-    8453L to V3("0x2626664c2603336e57b271c5c0b26f421741e481", "0x3d4e44eb1374240ce5f1b871ab261cd16335b76a", "0x33128a8fc17869897dce68ed026d694621f6fdfd", "0x4200000000000000000000000000000000000006"),
-    42161L to V3("0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45", "0x61ffe014ba17989e743c5f6cb21bf9697530b21e", "0x1f98431c8ad98523631ae4a59f267346ea31f984", "0x82af49447d8a07e3bd95bd0d56f35241523fbab1")
+    1L to V3("Uniswap V3", "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45", "0x61ffe014ba17989e743c5f6cb21bf9697530b21e", "0x1f98431c8ad98523631ae4a59f267346ea31f984", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"),
+    56L to V3("PancakeSwap V3", "0x1b81d678ffb9c0263b24a97847620c99d213eb14", "0xb048bbc1ee6b733fffcfb9e9cef7375518e25997", "0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865", "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", listOf(100, 500, 2500, 10000), v1Router = true),
+    999L to V3("HyperSwap V3", "0x4e2960a8cd19b467b82d26d83facb0fae26b094d", "0x03a918028f22d9e1473b7959c927ad7425a45c7c", "0xb1c0fa0b789320044a6f623cfe5ebda9562602e3", "0x5555555555555555555555555555555555555555", listOf(100, 500, 3000, 10000), v1Router = true),
+    8453L to V3("Uniswap V3", "0x2626664c2603336e57b271c5c0b26f421741e481", "0x3d4e44eb1374240ce5f1b871ab261cd16335b76a", "0x33128a8fc17869897dce68ed026d694621f6fdfd", "0x4200000000000000000000000000000000000006"),
+    42161L to V3("Uniswap V3", "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45", "0x61ffe014ba17989e743c5f6cb21bf9697530b21e", "0x1f98431c8ad98523631ae4a59f267346ea31f984", "0x82af49447d8a07e3bd95bd0d56f35241523fbab1"),
+    43114L to V3("Uniswap V3", "0xbb00ff08d01d300023c629e8ffffcb65a5a578ce", "0xbe0f5544ec67e9b3b2d979aaa43f18fd87e6257f", "0x740b1c1de25031c31ff4fc9a62f554a55cdc1bad", "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7")
 )
 private const val AERO = "0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43"
 private const val AERO_FACTORY = "0x420dd381b31aef6683db6b902084cb0ffece40da"
@@ -72,19 +79,44 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
         }
         if (digest?.success != true || digest.tokenFlows[token]?.signum() != 1) return null
         val router = digest.target ?: return null
+        val actors = setOfNotNull(digest.wallet, digest.sender, router)
         val payment = when {
             digest.nativeValue < Z && digest.tokenFlows.values.none { it < Z } -> NATIVE
-            digest.nativeValue == Z -> digest.tokenFlows.filterValues { it < Z }.keys.singleOrNull() ?: return null
-            else -> return null
+            digest.nativeValue == Z -> digest.tokenFlows.filterValues { it < Z }.keys.singleOrNull()
+            else -> null
         }
-        if (router == flap[chain] && digest.selector == call("swapExactInput((address,address,uint256,uint256,bytes))").take(10)) {
-            val raw = "0x" + digest.calldata.drop(10)
-            if (runCatching { number(raw, 0) == BigInteger.valueOf(32) && decodedAddress(raw, 1) == payment &&
-                    decodedAddress(raw, 2) == token }.getOrDefault(false)) {
-                return Market(token, "Flap", payment, InnerMarket("flap", router))
+        flap[chain]?.let { portal ->
+            if (payment != null && router == portal && digest.selector == call("swapExactInput((address,address,uint256,uint256,bytes))").take(10)) {
+                val raw = "0x" + digest.calldata.drop(10)
+                if (runCatching { number(raw, 0) == BigInteger.valueOf(32) && decodedAddress(raw, 1) == payment &&
+                        decodedAddress(raw, 2) == token }.getOrDefault(false)) {
+                    return Market(token, "Flap", payment, InnerMarket("flap", portal))
+                }
+            }
+            if (payment != null && digest.flapBuyEvents.any { it.portal == portal && it.token == token && it.buyer in actors }) {
+                val label = if (router == portal) "Flap" else "Flap (直连内盘)"
+                return Market(token, label, payment, InnerMarket("flap", portal))
             }
         }
-        if (digest.sender != digest.wallet || chain !in setOf(56L, 4663L, 99901L)) return null
+        if (chain == 56L) {
+            val openFourMatches = digest.openFourEvents.filter {
+                it.core == OPEN_FOUR && it.token == token && it.isBuy && it.trader in actors && it.traderQuoteAmount > Z
+            }
+            if (openFourMatches.size == 1) {
+                val ev = openFourMatches.first()
+                val wbnb = EvmChainAssets.wrappedNative(56L)
+                val openFourPayment = when {
+                    ev.quoteAsset == wbnb && (digest.nativeValue < Z || (digest.tokenFlows[wbnb]?.signum() ?: 0) < 0) -> NATIVE
+                    ev.quoteAsset != NATIVE && ev.quoteAsset != token && (digest.tokenFlows[ev.quoteAsset]?.signum() ?: 0) < 0 -> ev.quoteAsset
+                    else -> null
+                }
+                if (openFourPayment != null) {
+                    val label = if (router == OPEN_FOUR) "OpenFour" else "OpenFour (直连内盘)"
+                    return Market(token, label, openFourPayment, InnerMarket("openfour", OPEN_FOUR))
+                }
+            }
+        }
+        if (payment == null || digest.sender != digest.wallet || chain !in setOf(56L, 4663L, 99901L)) return null
         val raw = "0x" + digest.calldata.drop(10)
         if (runCatching { decodedAddress(raw, 0) }.getOrNull() != token) return null
         if (chain == 56L && router == OPEN_FOUR && digest.selector == call("buyByBudget(address,uint256,uint256,uint256,bytes)").take(10))
@@ -258,7 +290,7 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
         val from = if (input == NATIVE) s.wrapped else input
         val to = if (output == NATIVE) s.wrapped else output
         if (from == to) return null
-        val fees = listOf(100, 500, if (s.pancake) 2500 else 3000, 10000)
+        val fees = s.fees
         fun hexFee(i: Int) = i.toString(16).padStart(6, '0')
         val paths = paths(from, to, s.wrapped, v2[chain]?.bridge).flatMap { p ->
             if (p.size == 2) fees.map { p[0].drop(2) + hexFee(it) + p[1].drop(2) }
@@ -269,7 +301,7 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
         }.filter { it.second > Z }.maxByOrNull { it.second } ?: return null
         val min = minimum(best.second, slip)
         val receiver = if (output == NATIVE) s.router else wallet
-        val swapCall = if (s.pancake) call("exactInput((bytes,address,uint256,uint256,uint256))", uint(32), uint(160), addr(receiver), uint(deadline), uint(amount), uint(min), bytes(best.first))
+        val swapCall = if (s.v1Router) call("exactInput((bytes,address,uint256,uint256,uint256))", uint(32), uint(160), addr(receiver), uint(deadline), uint(amount), uint(min), bytes(best.first))
             else call("exactInput((bytes,address,uint256,uint256))", uint(32), uint(128), addr(receiver), uint(amount), uint(min), bytes(best.first))
         val calls = buildList {
             add(swapCall.drop(2))
@@ -281,9 +313,9 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
         val array = uint(tails.size.toLong()) + tails.joinToString("") {
             uint(offset).also { _ -> offset += it.length / 2 }
         } + tails.joinToString("")
-        val data = if (s.pancake) call("multicall(bytes[])", uint(32), array)
+        val data = if (s.v1Router) call("multicall(bytes[])", uint(32), array)
             else call("multicall(uint256,bytes[])", uint(deadline), uint(64), array)
-        return Swap(if (s.pancake) "PancakeSwap V3" else "Uniswap V3", s.router, if (input == NATIVE) amount else Z, data,
+        return Swap(s.label, s.router, if (input == NATIVE) amount else Z, data,
             input, amount, output, best.second, min)
     }
 

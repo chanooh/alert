@@ -127,7 +127,9 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         }
         val token = selectTargetToken(profile.id, input.token, digest)
         val inner = token?.let { TradeRoutes(rpc, profile.id).inner(it, digest) ?: digest?.let { row ->
-            runCatching { catalog.infer(it, row) }.getOrNull() ?: StaticBuyInference.discover(it, row, rpc)
+            runCatching { catalog.infer(it, row) }.getOrNull()
+                ?: StaticBuyInference.discover(it, row, rpc)
+                ?: StaticBuyInference.discoverProxyBypass(profile.id, it, row, rpc, catalog)
         } }
         val tokenMeta = token?.let { addr ->
             runCatching { rpc.token(addr) }.getOrElse {
