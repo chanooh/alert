@@ -113,7 +113,7 @@ final class AppState: ObservableObject {
         configRepo: ConfigRepository = ConfigRepository(),
         keychain: KeychainStore = KeychainStore(),
         historyStore: HistoryStore = HistoryStore(fileUrl: AppStoragePaths.historyFileUrl),
-        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 2),
+        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 3),
         tradeEngine: TradeEngine = LiveTradeEngine()
     ) {
         self.configRepo = configRepo

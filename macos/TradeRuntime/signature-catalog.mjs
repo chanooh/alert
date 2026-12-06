@@ -55,7 +55,21 @@ const rawEntries = [
   ['Flap portal ABI','function swapExactInput((address inputToken,address outputToken,uint256 inputAmount,uint256 minOutputAmount,bytes permitData) params)'],
   ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient)'],
   ['generic ABI','function buyExactIn(address token,uint256 amountIn,uint256 minOut,address recipient)'],
-  ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient,bytes proof)']
+  ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient,bytes proof)'],
+  ['Relay Depository','function depositNative(address depositor,bytes32 id)'],
+  ['Relay Depository','function depositErc20(address depositor,address token,uint256 amount,bytes32 id)'],
+  ['Relay Depository','function depositErc20(address depositor,address token,bytes32 id)'],
+  ['Relay Depository','function depositERC20(address depositor,address token,uint256 amount,bytes32 id)'],
+  ['Relay Depository','function depositERC20(address depositor,address token,bytes32 id)'],
+  ['Uniswap UniversalRouter','function execute(bytes commands,bytes[] inputs,uint256 deadline)'],
+  ['Uniswap UniversalRouter','function execute(bytes commands,bytes[] inputs)'],
+  ['Multicall','function multicall(uint256 deadline,bytes[] data)'],
+  ['Multicall','function multicall(bytes[] data)'],
+  ['Common Contract','function claim(address account)'],
+  ['Common Contract','function contribute()'],
+  ['Common Contract','function contribute(uint256 amount)'],
+  ['Common Contract','function stake(uint256 amount)'],
+  ['Common Contract','function stake()']
 ].map(([source,abi])=>{const iface=new Interface([abi]); const fragment=iface.fragments[0]; return {source,iface,fragment,signature:fragment.format('sighash'),selector:fragment.selector.toLowerCase()};});
 
 const entries=[];

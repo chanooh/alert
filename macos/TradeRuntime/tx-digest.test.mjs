@@ -148,3 +148,27 @@ test('EVM digest resolves V4 single/multi-hop native sells, OKX OrderRecord, and
   assert.equal(okxDigest.inLeg.estimated,false);
   assert.ok(!okxDigest.note.includes('未匹配本地 ABI'));
 });
+
+test('Solana digest skips ComputeBudget for target program and resolves Metaplex token metadata',async()=>{
+  const sig=bs58.encode(new Uint8Array(64).fill(33)),wallet=bs58.encode(new Uint8Array(32).fill(15));
+  const mint=bs58.encode(new Uint8Array(32).fill(21));
+  const pumpSwap='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
+  const tx={slot:88,transaction:{signatures:[sig],message:{accountKeys:[wallet],instructions:[
+    {programId:'ComputeBudget111111111111111111111111111111'},
+    {programId:pumpSwap},
+  ]}},meta:{err:null,fee:5000,preBalances:[2_000_000_000],postBalances:[1_000_000_000],
+    postTokenBalances:[{owner:wallet,accountIndex:1,mint,uiTokenAmount:{decimals:6,amount:'123456789'}}]}};
+  // Build minimal Borsh Metaplex metadata account buffer: 65-byte header + name + symbol
+  const encodeStr=s=>{const b=Buffer.from(s,'utf8');const l=Buffer.alloc(4);l.writeUInt32LE(b.length,0);return Buffer.concat([l,b]);};
+  const metaBuf=Buffer.concat([Buffer.alloc(65),encodeStr('Demo Coin'),encodeStr('DEMO')]);
+  const r=new SolanaRuntime({loadSigner:()=>assert.fail('no vault'),createConnection:()=>({
+    getGenesisHash:async()=>MAINNET_GENESIS,
+    getSourceTransaction:async()=>tx,
+    getAccountInfo:async()=>({data:metaBuf}),
+  })});
+  const res=await r.txDigest({txHash:sig,blockHeight:88,rpcUrls:['https://unit.example']});
+  assert.equal(res.target,pumpSwap);
+  assert.equal(res.tokenSymbol,'DEMO');
+  assert.equal(res.tokenName,'Demo Coin');
+  assert.equal(res.inLeg.symbol,'DEMO');
+});

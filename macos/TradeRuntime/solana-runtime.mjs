@@ -29,6 +29,43 @@ async function vaultSigner(directory) {
   });
 }
 
+const METAPLEX_METADATA_PROGRAM = new PublicKey('metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s');
+const SOLANA_INFRA_PROGRAMS = new Set([
+  'ComputeBudget111111111111111111111111111111',
+  '11111111111111111111111111111111',
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+]);
+const SOLANA_PRIORITY_VENUES = new Set([
+  PUMP,
+  'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA', // PumpSwap
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', // Jupiter v6
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8', // Raydium AMM
+  'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C', // Raydium CPMM
+  'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo', // Meteora DLMM
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // Orca Whirlpool
+]);
+
+function parseMetaplexMetadata(buffer) {
+  if (!buffer || buffer.length < 73) return null;
+  let offset = 65; // key(1) + updateAuthority(32) + mint(32)
+  const readBorshString = () => {
+    if (offset + 4 > buffer.length) return '';
+    const len = buffer.readUInt32LE(offset);
+    offset += 4;
+    if (len > 256 || offset + len > buffer.length) return '';
+    const text = buffer.subarray(offset, offset + len).toString('utf8').replace(/\0/g, '').trim();
+    offset += len;
+    return text;
+  };
+  const name = readBorshString();
+  const symbol = readBorshString();
+  return name || symbol ? { name, symbol } : null;
+}
+
 class MainnetConnection extends Connection {
   constructor(url) {
     super(url,{commitment:'confirmed',disableRetryOnRateLimit:true,fetch:(input,init)=>fetch(input,{...init,signal:AbortSignal.timeout(8000)})});
@@ -159,10 +196,45 @@ export class SolanaRuntime {
         const tx=await entry.rpc.getSourceTransaction(txHash);
         if(tx?.transaction?.signatures?.[0]!==txHash||!tx.meta||blockHeight!=null&&tx.slot!==blockHeight) continue;
         const finalized=await entry.rpc.confirmsFinalizedSignature?.(txHash,tx.slot);
-        return {...digestSolanaTransaction(tx,{txHash,wallet,token}),blockHeight:tx.slot,finalized:finalized===true};
+        const digest=digestSolanaTransaction(tx,{txHash,wallet,token});
+        if(digest.token&&!digest.tokenSymbol) {
+          const meta=await this.readMintMetadata(entry.rpc,digest.token);
+          if(meta) {
+            if(meta.symbol) {
+              digest.tokenSymbol=meta.symbol;
+              if(digest.inLeg&&digest.inLeg.asset===digest.token&&!digest.inLeg.atomic) digest.inLeg.symbol=meta.symbol;
+              if(digest.outLeg&&digest.outLeg.asset===digest.token&&!digest.outLeg.atomic) digest.outLeg.symbol=meta.symbol;
+            }
+            if(meta.name) digest.tokenName=meta.name;
+          }
+        }
+        return {...digest,blockHeight:tx.slot,finalized:finalized===true};
       } catch { /* A missing receipt or unavailable provider may be available on the next RPC. */ }
     }
     throw fail('SOURCE_NOT_FOUND','Solana transaction unavailable or slot changed');
+  }
+  async readMintMetadata(rpc, mint) {
+    if(!mint||mint===SOL) return null;
+    this.mintMetaCache??=new Map();
+    if(this.mintMetaCache.has(mint)) return this.mintMetaCache.get(mint);
+    try {
+      const [pda]=PublicKey.findProgramAddressSync(
+        [Buffer.from('metadata'),METAPLEX_METADATA_PROGRAM.toBuffer(),pubkey(mint).toBuffer()],
+        METAPLEX_METADATA_PROGRAM
+      );
+      let raw=null;
+      if(typeof rpc.digestRpc==='function') {
+        const res=await rpc.digestRpc('getAccountInfo',[pda.toBase58(),{encoding:'base64',commitment:'confirmed'}],1800);
+        if(typeof res?.value?.data?.[0]==='string') raw=Buffer.from(res.value.data[0],'base64');
+      } else if(typeof rpc.getAccountInfo==='function') {
+        const info=await rpc.getAccountInfo(pda);
+        if(info?.data) raw=Buffer.from(info.data);
+      }
+      const parsed=parseMetaplexMetadata(raw);
+      if(this.mintMetaCache.size>=512) this.mintMetaCache.delete(this.mintMetaCache.keys().next().value);
+      if(parsed) this.mintMetaCache.set(mint,parsed);
+      return parsed;
+    } catch { return null; }
   }
   async asset(rpc,mint) {
     if(mint===SOL)return {mint,decimals:9,symbol:'SOL',program:TOKEN_PROGRAM_ID};
@@ -461,10 +533,16 @@ export function digestSolanaTransaction(tx,{txHash,wallet,token}={}) {
       symbol:scale==null?symbol+' 原子单位':symbol,atomic:scale==null,estimated:false};
   };
   const primaryMint=token||[incoming?.[0],out?.[0]].find(mint=>mint&&mint!==SOL)||'';
-  const instructions=(msg.instructions??[]).filter(ix=>ix.program!=='system'&&ix.program!=='spl-token'&&ix.program!=='spl-associated-token-account');
-  const action=instructions.find(ix=>ix.programId===PUMP)??instructions[0];
-  const target=action?.programId??keys[action?.programIdIndex]??'';
-  return {txHash,wallet:actor,token:primaryMint,tokenSymbol:known(primaryMint),target,selector:action?.parsed?.type??'',
+  const programIdOf=ix=>ix?.programId??keys[ix?.programIdIndex]??'';
+  const instructions=(msg.instructions??[]).filter(ix=>{
+    const pid=programIdOf(ix);
+    return ix.program!=='system'&&ix.program!=='spl-token'&&ix.program!=='spl-associated-token-account'&&!SOLANA_INFRA_PROGRAMS.has(pid);
+  });
+  const innerInstructions=(meta.innerInstructions??[]).flatMap(x=>x.instructions??[]).filter(ix=>!SOLANA_INFRA_PROGRAMS.has(programIdOf(ix)));
+  const allActionable=[...instructions,...innerInstructions];
+  const action=allActionable.find(ix=>SOLANA_PRIORITY_VENUES.has(programIdOf(ix)))??instructions[0]??innerInstructions[0];
+  const target=programIdOf(action);
+  return {txHash,wallet:actor,token:primaryMint,tokenSymbol:known(primaryMint),tokenName:'',target,selector:action?.parsed?.type??'',
     outLeg:meta.err?null:leg(out),inLeg:meta.err?null:leg(incoming),
     note:meta.err?'交易执行失败':action?.parsed?.type?`Solana 指令：${action.parsed.type}`:'资金流根据交易前后余额；SOL 可能包含账户租金'};
 }
