@@ -276,12 +276,24 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         return "\(chainId ?? 0):\(tokenAddress.lowercased()):\(walletScope)"
     }
 
+    /// Unified inbox folding key:
+    /// - Same-wallet, same-contract NFT mints
+    /// - Same-wallet, same-contract, same-selector single-wallet paid-contract interactions
+    /// Different wallets or multi-group clusters still notify independently.
+    public var inboxFoldKey: String? {
+        if let nftKey = nftMintFoldKey { return "nft:\(nftKey)" }
+        if actionKind == .paidContract, !targetContract.isEmpty, !payerWallet.isEmpty {
+            return "paid:\(chainId ?? 0):\(targetContract.lowercased()):\(methodSelector.lowercased()):\(payerWallet.lowercased())"
+        }
+        return nil
+    }
+
     public static func foldInboxItems(_ items: [AlertHistoryItem]) -> [InboxDisplayEntry] {
         var entries: [InboxDisplayEntry] = []
         var keyToIndex: [String: Int] = [:]
         for item in items {
             let digest = AlertSummaryDigest.parse(item)
-            if let key = digest.nftMintFoldKey {
+            if let key = digest.inboxFoldKey {
                 if let idx = keyToIndex[key] {
                     let existing = entries[idx]
                     entries[idx] = InboxDisplayEntry(
@@ -302,9 +314,9 @@ public struct AlertSummaryDigest: Equatable, Sendable {
 
     public static func shouldSuppressSystemNotification(for item: AlertHistoryItem, priorHistory: [AlertHistoryItem]) -> Bool {
         let digest = AlertSummaryDigest.parse(item)
-        guard let key = digest.nftMintFoldKey else { return false }
+        guard let key = digest.inboxFoldKey else { return false }
         return priorHistory.contains { existing in
-            existing.id != item.id && AlertSummaryDigest.parse(existing).nftMintFoldKey == key
+            existing.id != item.id && AlertSummaryDigest.parse(existing).inboxFoldKey == key
         }
     }
 
@@ -420,16 +432,28 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var groups: [String] = []
         var nativeSentCompact = ""
         var nativeSentSymbol = chain?.nativeSymbol ?? "原生币"
+        var parsedSpentLeg: AlertFlowLeg? = nil
+        var parsedReceivedLeg: AlertFlowLeg? = nil
         var reasonNote = ""
         var hasRawAtomicUnits = false
         var directExplorerUrl = ""
 
         let knownPrefixes = [
-            "方向 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
             "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "执行失败",
             "疑似内盘买入", "http://", "https://"
         ]
+
+        func parseAmountSymbol(_ text: String, assetAddress: String = "") -> AlertFlowLeg? {
+            let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
+            guard parts.count >= 2 else { return nil }
+            return AlertFlowLeg(
+                amountText: AlertAmountFormatter.compactDecimal(String(parts[0])),
+                symbol: String(parts[1]),
+                assetAddress: assetAddress
+            )
+        }
 
         for (idx, line) in lines.enumerated() {
             if idx == 0 && firstFields.count >= 2 && isWm { continue }
@@ -479,7 +503,40 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 }
                 continue
             }
-            if line.hasPrefix("方向 ") || line.hasPrefix("资产 ")
+            if line.hasPrefix("花费 ") {
+                if parsedSpentLeg == nil {
+                    parsedSpentLeg = parseAmountSymbol(String(line.dropFirst("花费 ".count)))
+                }
+                continue
+            }
+            if line.hasPrefix("实收 ") {
+                if parsedReceivedLeg == nil {
+                    parsedReceivedLeg = parseAmountSymbol(String(line.dropFirst("实收 ".count)))
+                }
+                continue
+            }
+            if line.hasPrefix("代币净流出 ") && !line.contains("原子单位") {
+                let parts = String(line.dropFirst("代币净流出 ".count)).components(separatedBy: " · ")
+                if parsedSpentLeg == nil, let leg = parseAmountSymbol(parts[0], assetAddress: parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "") {
+                    parsedSpentLeg = leg
+                }
+                continue
+            }
+            if line.hasPrefix("代币净流入 ") && !line.contains("原子单位") {
+                let parts = String(line.dropFirst("代币净流入 ".count)).components(separatedBy: " · ")
+                if parsedReceivedLeg == nil, let leg = parseAmountSymbol(parts[0], assetAddress: parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "") {
+                    parsedReceivedLeg = leg
+                }
+                continue
+            }
+            if line.hasPrefix("方向 ") {
+                let dir = String(line.dropFirst("方向 ".count)).trimmingCharacters(in: .whitespaces)
+                if (dir == "计价币互换" || dir == "币换币"), reasonNote.isEmpty {
+                    reasonNote = dir
+                }
+                continue
+            }
+            if line.hasPrefix("资产 ")
                 || line.hasPrefix("消息接收地址 ") || line.hasPrefix("同类交互 ") {
                 continue
             }
@@ -527,29 +584,38 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var outLeg: AlertFlowLeg? = nil
         var inLeg: AlertFlowLeg? = nil
 
-        if !nativeSentCompact.isEmpty {
+        if let parsedSpentLeg {
+            outLeg = parsedSpentLeg
+        } else if !nativeSentCompact.isEmpty {
             outLeg = AlertFlowLeg(amountText: nativeSentCompact, symbol: nativeSentSymbol)
+        }
+        if let parsedReceivedLeg {
+            inLeg = parsedReceivedLeg
         }
         switch actionKind {
         case .outerBuy, .innerBuy, .launchBuy, .curveCandidate:
             if outLeg == nil {
                 outLeg = AlertFlowLeg(amountText: "", symbol: nativeSentSymbol)
             }
-            if !tokenAddress.isEmpty {
+            if inLeg == nil, !tokenAddress.isEmpty {
                 inLeg = AlertFlowLeg(amountText: "", symbol: tokenShort, assetAddress: tokenAddress)
             }
         case .outerSell:
-            if !tokenAddress.isEmpty {
+            if outLeg == nil, !tokenAddress.isEmpty {
                 outLeg = AlertFlowLeg(amountText: "", symbol: tokenShort, assetAddress: tokenAddress)
             }
-            inLeg = AlertFlowLeg(amountText: "", symbol: nativeSentSymbol)
+            if inLeg == nil {
+                inLeg = AlertFlowLeg(amountText: "", symbol: nativeSentSymbol)
+            }
         case .bridge:
             if outLeg == nil, !tokenAddress.isEmpty {
                 outLeg = AlertFlowLeg(amountText: "", symbol: tokenShort, assetAddress: tokenAddress)
             }
-            inLeg = AlertFlowLeg(amountText: "", symbol: destinationChain.isEmpty ? "目标链待核实" : "跨链 → \(destinationChain)")
+            if inLeg == nil {
+                inLeg = AlertFlowLeg(amountText: "", symbol: destinationChain.isEmpty ? "目标链待核实" : "跨链 → \(destinationChain)")
+            }
         case .ido, .paidContract, .paidCluster:
-            if !targetContract.isEmpty {
+            if inLeg == nil, !targetContract.isEmpty {
                 inLeg = AlertFlowLeg(amountText: "", symbol: "合约 \(AlertTextParser.abbreviate(targetContract, head: 6, tail: 4))", assetAddress: targetContract)
             }
         default:
@@ -625,7 +691,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
     private static func looksLikeProtocol(_ line: String) -> Bool {
         let lower = line.lowercased()
         let markers = [
-            "dex", "four.meme", "flap", "pump", "jupiter", "orca",
+            "dex", "four.meme", "openfour", "flap", "rh.fun", "ascii env", "seaport", "pump", "jupiter", "orca",
             "layerzero", "wormhole", "relay", "across", "cctp", "portal", "inbox", "uniswap", "pancake"
         ]
         return markers.contains { lower.contains($0) }
@@ -641,10 +707,21 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": "WETH",
             "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": "USDC",
             "0xdac17f958d2ee523a2206206994597c13d831ec7": "USDT",
+            "0x6b175474e89094c44da98b954eedeac495271d0f": "DAI",
             "0x4200000000000000000000000000000000000006": "WETH",
             "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": "USDC",
             "0x82af49447d8a07e3bd95bd0d56f35241523fbab1": "WETH",
-            "0xaf88d065e77c8cc2239327c5edb3a432268e5831": "USDC"
+            "0xaf88d065e77c8cc2239327c5edb3a432268e5831": "USDC",
+            "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9": "USDT",
+            "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7": "WAVAX",
+            "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e": "USDC",
+            "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7": "USDT",
+            "0x0bd7d308f8e1639fab988df18a8011f41eacad73": "WETH",
+            "0x5fc5360d0400a0fd4f2af552add042d716f1d168": "USDG",
+            "0xba876237b0f021a6c6d852d6c26e107997cc5e81": "WHYPE",
+            "0x5555555555555555555555555555555555555555": "WHYPE",
+            "0xb88339cb7199b77e23db6e890353e22632ba630f": "USDC",
+            "0xe538905cf8410324e03a5a23c1c177a474d59b2b": "WOKB"
         ]
         return map[lower]
     }

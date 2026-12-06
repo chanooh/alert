@@ -219,8 +219,8 @@ final class AppState: ObservableObject {
     }
 
     func foldedSiblings(for item: AlertHistoryItem) -> [AlertHistoryItem] {
-        guard let key = AlertSummaryDigest.parse(item).nftMintFoldKey else { return [item] }
-        let matched = history.filter { AlertSummaryDigest.parse($0).nftMintFoldKey == key }
+        guard let key = AlertSummaryDigest.parse(item).inboxFoldKey else { return [item] }
+        let matched = history.filter { AlertSummaryDigest.parse($0).inboxFoldKey == key }
         return matched.isEmpty ? [item] : matched
     }
 

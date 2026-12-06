@@ -439,4 +439,52 @@ final class LiveTradeEngineTests: XCTestCase {
         XCTAssertEqual(folded[1].count, 2)
         XCTAssertEqual(folded[1].unreadCount, 2)
     }
+
+    func testPaidContractSameWalletFoldingAndImmediateReadableServerFlows() {
+        let w1 = "0x1111111111111111111111111111111111111111"
+        let w2 = "0x2222222222222222222222222222222222222222"
+        let contract = "0x8c1e23bc90f88ddc8cba7256798acbd745072524"
+        func makePaid(id: String, wallet: String, createdAt: Int64) -> AlertHistoryItem {
+            AlertHistoryItem(
+                id: id,
+                level: .info,
+                title: "WalletMonitor · 未知合约付费交互",
+                message: """
+                robinhood · paid-contract · 未最终确认
+                group-a
+                付款钱包 \(wallet)
+                交互合约 \(contract) · 0xa445fdf7
+                随交易发送 0.35 ETH（不扣退款）
+                """,
+                createdAt: createdAt
+            )
+        }
+        let p1 = makePaid(id: "p1", wallet: w1, createdAt: 1000)
+        let p2 = makePaid(id: "p2", wallet: w1, createdAt: 2000)
+        let p3 = makePaid(id: "p3", wallet: w2, createdAt: 3000)
+        XCTAssertFalse(AlertSummaryDigest.shouldSuppressSystemNotification(for: p1, priorHistory: []))
+        XCTAssertTrue(AlertSummaryDigest.shouldSuppressSystemNotification(for: p2, priorHistory: [p1]))
+        XCTAssertFalse(AlertSummaryDigest.shouldSuppressSystemNotification(for: p3, priorHistory: [p2, p1]))
+        let folded = AlertSummaryDigest.foldInboxItems([p3, p2, p1])
+        XCTAssertEqual(folded.count, 2)
+        XCTAssertEqual(folded[1].count, 2)
+
+        let swapItem = AlertHistoryItem(
+            id: "s1",
+            level: .info,
+            title: "WalletMonitor · swap",
+            message: """
+            bsc · swap · 未最终确认
+            方向 计价币互换
+            花费 0.15 BNB
+            实收 90.5 USDT
+            group-a
+            """,
+            createdAt: 4000
+        )
+        let digest = AlertSummaryDigest.parse(swapItem)
+        XCTAssertEqual(digest.outLeg?.displayText, "0.15 BNB")
+        XCTAssertEqual(digest.inLeg?.displayText, "90.5 USDT")
+        XCTAssertEqual(digest.reasonNote, "计价币互换")
+    }
 }
