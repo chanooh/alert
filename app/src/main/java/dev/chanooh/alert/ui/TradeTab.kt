@@ -109,6 +109,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
     val source = state.route
     var priceQuote by remember { mutableStateOf<UsableQuote?>(null) }
     var orderResult by remember { mutableStateOf<TradeOrder?>(null) }
+    var mintBurstResults by remember { mutableStateOf<List<TradeOrder>>(emptyList()) }
     var cancel by remember { mutableStateOf<TradeOrder?>(null) }
     var holdings by remember { mutableStateOf<HoldingsResult?>(null) }
     var filterSmall by remember { mutableStateOf(true) }
@@ -121,7 +122,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
         if (it.resultCode == Activity.RESULT_OK) desk.unlock()
     }
 
-    fun inputsChanged() { analysis = null; priceQuote = null; orderResult = null }
+    fun inputsChanged() { analysis = null; priceQuote = null; orderResult = null; mintBurstResults = emptyList() }
     fun inspect(profile: TradeChainProfile, input: TradeInput) {
         desk.analyze(profile, input) { finding ->
             analysis = finding
@@ -482,6 +483,43 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                                     }
                                 }
 
+                                if (found.methodSignature.isNotBlank() || found.digest?.selector?.isNotBlank() == true) {
+                                    val fnTitle = found.methodSignature.ifBlank { found.digest?.selector.orEmpty() }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        ) {
+                                            Text(
+                                                text = "ƒ $fnTitle",
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (found.methodArgsSummary.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                            ) {
+                                                Text(
+                                                    text = found.methodArgsSummary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 found.note?.let { note ->
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Icon(Icons.Rounded.Info, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -497,6 +535,135 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Simple Mint Burst Card (0-arg / static calldata / wallet-rewritten)
+                    val mintPlan = found.mintPlan
+                    if (mintPlan != null) item {
+                        val mintTint = Color(0xFF0D9488)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.2.dp, mintTint.copy(alpha = 0.4f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "⚡ 一键跟打 Mint",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = mintTint
+                                    )
+                                    val isFree = mintPlan.valueWei == java.math.BigInteger.ZERO
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = (if (isFree) buyColor else Color(0xFFEA580C)).copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = if (isFree) "Free Mint · 0 ${mintPlan.nativeSymbol}" else "单笔 ${mintPlan.valueFormatted} ${mintPlan.nativeSymbol}",
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isFree) buyColor else Color(0xFFEA580C)
+                                        )
+                                    }
+                                }
+
+                                if (!mintPlan.replayable) {
+                                    Text(
+                                        text = mintPlan.reason.ifBlank { "当前交易不支持直接构造跟打" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFD97706)
+                                    )
+                                } else {
+                                    val simText = when {
+                                        mintPlan.simOk -> "✓ eth_call 模拟通过"
+                                        state.wallet == null -> "请先解锁钱包后发起 Mint"
+                                        else -> "⚠ 模拟回滚：${mintPlan.simError.ifBlank { "未知原因" }}（可按需强打）"
+                                    }
+                                    Text(
+                                        text = simText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (mintPlan.simOk) buyColor else Color(0xFFD97706)
+                                    )
+                                    if (mintPlan.replacedWalletCount > 0) {
+                                        Text(
+                                            text = "已自动将原钱包接收地址替换为你的主钱包",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(1, 3, 5, 10).forEach { count ->
+                                            Button(
+                                                onClick = {
+                                                    desk.mintBurst(found, count, gas) { sent ->
+                                                        mintBurstResults = sent + mintBurstResults
+                                                    }
+                                                },
+                                                enabled = !state.busy && state.wallet != null,
+                                                modifier = Modifier.weight(1f),
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (count == 1) mintTint else if (mintPlan.simOk) Color(0xFF0F766E) else Color(0xFFD97706)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = if (count == 1) "Mint×1" else "×$count",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (mintBurstResults.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    mintBurstResults.take(10).forEach { row ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "nonce ${row.nonce} · ${short(row.hash)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = if (row.status == OrderStatus.PENDING) "已广播" else row.status.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (row.status == OrderStatus.PENDING) buyColor else Color(0xFFD97706)
+                                                )
+                                                val txUrl = EvmChainAssets.explorerTxUrl(row.chainId, row.hash)
+                                                if (txUrl.isNotEmpty()) {
+                                                    CompactIconBox(Icons.Rounded.OpenInNew, "浏览器") {
+                                                        openUrlInBrowser(context, txUrl)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

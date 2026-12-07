@@ -6,6 +6,124 @@ public struct UnresolvedInspection: Sendable {
     public init(summary: String, canRelease: Bool) { self.summary = summary; self.canRelease = canRelease }
 }
 
+public struct MintAnalysisSnapshot: Equatable, Sendable {
+    public let analysisId: String
+    public let chainId: Int
+    public let txHash: String
+    public let to: String
+    public let selector: String
+    public let methodSignature: String
+    public let methodArgsSummary: String
+    public let tokenSymbol: String
+    public let tokenName: String
+    public let valueWei: String
+    public let valueFormatted: String
+    public let nativeSymbol: String
+    public let replayable: Bool
+    public let mode: String
+    public let replacedWalletCount: Int
+    public let simOk: Bool
+    public let simError: String
+    public let estimatedGas: String
+    public let myAddress: String
+    public let myNativeBalance: String?
+    public let reason: String
+
+    public init(
+        analysisId: String = "",
+        chainId: Int,
+        txHash: String,
+        to: String = "",
+        selector: String = "",
+        methodSignature: String = "",
+        methodArgsSummary: String = "",
+        tokenSymbol: String = "",
+        tokenName: String = "",
+        valueWei: String = "0",
+        valueFormatted: String = "0",
+        nativeSymbol: String = "ETH",
+        replayable: Bool = false,
+        mode: String = "",
+        replacedWalletCount: Int = 0,
+        simOk: Bool = false,
+        simError: String = "",
+        estimatedGas: String = "",
+        myAddress: String = "",
+        myNativeBalance: String? = nil,
+        reason: String = ""
+    ) {
+        self.analysisId = analysisId
+        self.chainId = chainId
+        self.txHash = txHash
+        self.to = to
+        self.selector = selector
+        self.methodSignature = methodSignature
+        self.methodArgsSummary = methodArgsSummary
+        self.tokenSymbol = tokenSymbol
+        self.tokenName = tokenName
+        self.valueWei = valueWei
+        self.valueFormatted = valueFormatted
+        self.nativeSymbol = nativeSymbol
+        self.replayable = replayable
+        self.mode = mode
+        self.replacedWalletCount = replacedWalletCount
+        self.simOk = simOk
+        self.simError = simError
+        self.estimatedGas = estimatedGas
+        self.myAddress = myAddress
+        self.myNativeBalance = myNativeBalance
+        self.reason = reason
+    }
+}
+
+public struct MintBurstTxResult: Identifiable, Equatable, Sendable {
+    public let index: Int
+    public let nonce: Int
+    public let txHash: String
+    public let status: String
+    public let error: String
+    public let explorerUrl: String
+
+    public var id: String { "\(index)-\(nonce)-\(txHash)" }
+
+    public init(index: Int, nonce: Int, txHash: String, status: String, error: String = "", explorerUrl: String = "") {
+        self.index = index
+        self.nonce = nonce
+        self.txHash = txHash
+        self.status = status
+        self.error = error
+        self.explorerUrl = explorerUrl
+    }
+}
+
+public struct MintBurstExecutionResult: Equatable, Sendable {
+    public let chainId: Int
+    public let to: String
+    public let count: Int
+    public let valueFormatted: String
+    public let nativeSymbol: String
+    public let results: [MintBurstTxResult]
+    public let error: String?
+
+    public init(
+        chainId: Int,
+        to: String = "",
+        count: Int = 0,
+        valueFormatted: String = "0",
+        nativeSymbol: String = "",
+        results: [MintBurstTxResult] = [],
+        error: String? = nil
+    ) {
+        self.chainId = chainId
+        self.to = to
+        self.count = count
+        self.valueFormatted = valueFormatted
+        self.nativeSymbol = nativeSymbol
+        self.results = results
+        self.error = error
+    }
+}
+
 public protocol TradeEngine: Sendable {
     func prepare(settings: TradeSettings) async
     func walletBalance(chain: TradeChain, chainId: Int?, paymentToken: String, paymentSymbol: String, settings: TradeSettings) async -> String
@@ -30,6 +148,8 @@ public protocol TradeEngine: Sendable {
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus?
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord]
     func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment?
+    func analyzeMint(chainId: Int, txHash: String, wallet: String, settings: TradeSettings) async -> MintAnalysisSnapshot
+    func executeMint(analysisId: String, chainId: Int, count: Int, gas: GasPreset, settings: TradeSettings) async -> MintBurstExecutionResult
     func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool) async -> TradePortfolioSnapshot
     func speedUp(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
     func cancelTx(chainId: Int, txHash: String, gasBumpBps: Int, settings: TradeSettings) async -> TxReplacementResult
@@ -45,6 +165,12 @@ public extension TradeEngine {
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
     func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment? { nil }
+    func analyzeMint(chainId: Int, txHash: String, wallet: String, settings: TradeSettings) async -> MintAnalysisSnapshot {
+        MintAnalysisSnapshot(chainId: chainId, txHash: txHash, reason: "当前引擎不支持 Mint 解析")
+    }
+    func executeMint(analysisId: String, chainId: Int, count: Int, gas: GasPreset, settings: TradeSettings) async -> MintBurstExecutionResult {
+        MintBurstExecutionResult(chainId: chainId, error: "当前引擎不支持 Mint 执行")
+    }
     func portfolio(chainId: Int?, settings: TradeSettings) async -> TradePortfolioSnapshot {
         await portfolio(chainId: chainId, settings: settings, discoverHoldings: false)
     }

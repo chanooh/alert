@@ -87,6 +87,29 @@ internal class TradeExecution(
         return submit(swap.target, swap.value, swap.data, if (buy) "buy" else "sell", token, gasBps)
     }
 
+    fun executeMintBurst(target: String, value: BigInteger, data: String, count: Int, gasBps: Int): List<TradeOrder> = synchronized(accountLock) {
+        require(count in 1..20) { "连打次数必须在 1 到 20 之间" }
+        rpc.verify(chain)
+        val wallet = wallet()
+        val estimate = runCatching { qty("eth_estimateGas", EvmWalletRpc.tx(wallet, target, data, value)) }
+            .getOrNull()?.takeIf { it > z } ?: BigInteger.valueOf(350_000)
+        val gas = maxOf(estimate * BigInteger.valueOf(125) / BigInteger.valueOf(100), BigInteger.valueOf(120_000))
+        val fee = price(gasBps)
+        val pending = qty("eth_getTransactionCount", wallet, "pending")
+        val lastLocal = orders.all().filter { it.chainId == chain && it.wallet == wallet && it.status == OrderStatus.PENDING }.maxOfOrNull { it.nonce }
+        val baseNonce = if (lastLocal != null) maxOf(lastLocal + BigInteger.ONE, pending) else pending
+        val results = ArrayList<TradeOrder>(count)
+        for (i in 0 until count) {
+            val nonce = baseNonce + BigInteger.valueOf(i.toLong())
+            val raw = signer.sign(chain, nonce, fee.max, gas, target, value, data, fee.priority)
+            val row = TradeOrder(chain, Hash.sha3(raw), raw, wallet, target, data, value, nonce, gas, fee.max, "mint", target, System.currentTimeMillis(), priorityFee = fee.priority)
+            orders.write(row)
+            val sent = runCatching { sendExisting(row) }.getOrElse { row.copy(status = OrderStatus.UNKNOWN) }
+            results.add(sent)
+        }
+        results
+    }
+
     private fun submit(target: String, value: BigInteger, data: String, action: String, token: String, gasBps: Int, checkBoolean: Boolean = false): TradeOrder = synchronized(accountLock) {
         val wallet = wallet()
         for (row in orders.all().filter { it.chainId == chain && it.wallet == wallet && (it.uncertain || it.status == OrderStatus.PENDING) }) {

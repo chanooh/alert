@@ -67,7 +67,10 @@ internal data class TradeAnalysis(
     val inSummary: String? = null,
     val walletTokenBalance: String? = null,
     val myTokenBalance: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    val methodSignature: String = "",
+    val methodArgsSummary: String = "",
+    val mintPlan: SimpleMintPlan? = null
 )
 internal data class UsableQuote(val swap: Swap, val assetLabel: String, val receiptLabel: String, val approval: Boolean,
     val minimumLabel: String, val options: List<Pair<String, String>>)
@@ -193,7 +196,22 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         val rawSignatures = digest?.selector?.takeIf(String::isNotBlank)?.let {
             runCatching { catalog.matchingSignatures(it) }.getOrDefault(emptyList())
         }.orEmpty()
-        val suppressNoisyAbi = digest != null && (digest.hasSwapEvent || (outSummary != null && inSummary != null))
+        val resolvedMethodSignature = digest?.selector?.takeIf(String::isNotBlank)?.let { sel ->
+            runCatching { catalog.resolveSignature(sel, digest.calldata.orEmpty(), allowRemote = true) }.getOrDefault("")
+        }.orEmpty()
+        val resolvedArgsSummary = if (resolvedMethodSignature.isNotBlank() && digest != null) {
+            runCatching { catalog.formatStaticArgsSummary(resolvedMethodSignature, digest.calldata.orEmpty()) }.getOrDefault("")
+        } else ""
+        val myUnlockedWallet = if (vault.isUnlocked()) runCatching { signer.address() }.getOrNull() else null
+        val mintPlan = digest?.let { row ->
+            val shouldAnalyzeMint = row.nftContracts.isNotEmpty() ||
+                resolvedMethodSignature.matches(Regex("(?i)^(mint|publicMint|freeMint|safeMint|batchMint|mintBatch|mintTo|mintNFT|mintPublic|mintTokens|mintMany|mintWithETH|reserve|reserveMint|claim|claimNFT|claimMint).*")) ||
+                (!row.hasSwapEvent && outSummary == null && inSummary == null)
+            if (shouldAnalyzeMint) {
+                runCatching { SimpleMintEngine.analyze(profile, row, myUnlockedWallet, resolvedMethodSignature, resolvedArgsSummary, rpc) }.getOrNull()
+            } else null
+        }
+        val suppressNoisyAbi = digest != null && (digest.hasSwapEvent || digest.nftContracts.isNotEmpty() || resolvedMethodSignature.isNotBlank() || (outSummary != null && inSummary != null))
         val signatures = if (suppressNoisyAbi) emptyList() else rawSignatures
         val note = digest?.let { row ->
             listOfNotNull(
@@ -221,7 +239,10 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
             inSummary = inSummary,
             walletTokenBalance = walletTokenBalance,
             myTokenBalance = myTokenBalance,
-            note = note
+            note = note,
+            methodSignature = resolvedMethodSignature,
+            methodArgsSummary = resolvedArgsSummary,
+            mintPlan = mintPlan
         ).also {
             if (key.tx.isNotBlank()) synchronized(analyses) { analyses[key] = android.os.SystemClock.elapsedRealtime() to it }
         }
@@ -231,6 +252,31 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         require(input.tx.isNotBlank() || input.token.isNotBlank()) { "请输入代币地址或交易哈希" }
         readAnalysis(profile, input)
     }, done)
+
+    fun mintBurst(analysis: TradeAnalysis, count: Int, gas: Int, done: (List<TradeOrder>) -> Unit) {
+        work({
+            val plan = analysis.mintPlan ?: error("当前交易无可用 Mint 计划")
+            check(plan.replayable && plan.replayData.isNotBlank()) { plan.reason.ifBlank { "当前 Mint 不支持直接构造" } }
+            val profile = analysis.profile
+            val rpc = reader(profile)
+            val engine = TradeExecution(profile.id, rpc, signer, storage)
+            // Rebuild calldata with unlocked wallet address if user unlocked after initial analyze
+            val myAddr = signer.address()
+            val finalData = if (analysis.digest != null) {
+                SimpleMintEngine.inspectCalldata(
+                    analysis.digest.calldata.orEmpty(),
+                    analysis.digest.sender.orEmpty(),
+                    analysis.digest.wallet.orEmpty(),
+                    myAddr,
+                    plan.methodSignature
+                ).replayData.ifBlank { plan.replayData }
+            } else plan.replayData
+            engine.executeMintBurst(plan.to, plan.valueWei, finalData, count, gas)
+        }) { sent ->
+            stateInternal.value = stateInternal.value.copy(orders = storage.all())
+            done(sent)
+        }
+    }
 
     private fun tokens(rpc: EvmWalletRpc, profile: TradeChainProfile, asset: String): EvmWalletRpc.Token =
         if (asset == NATIVE) EvmWalletRpc.Token(profile.symbol, profile.decimals) else rpc.token(asset)

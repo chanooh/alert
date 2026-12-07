@@ -66,10 +66,52 @@ const rawEntries = [
   ['Multicall','function multicall(uint256 deadline,bytes[] data)'],
   ['Multicall','function multicall(bytes[] data)'],
   ['Common Contract','function claim(address account)'],
+  ['Common Contract','function claim()'],
+  ['Common Contract','function claim(uint256 amount)'],
+  ['Common Contract','function claim(address to,uint256 amount)'],
+  ['Common Contract','function claimNFT()'],
+  ['Common Contract','function claimMint()'],
   ['Common Contract','function contribute()'],
   ['Common Contract','function contribute(uint256 amount)'],
   ['Common Contract','function stake(uint256 amount)'],
-  ['Common Contract','function stake()']
+  ['Common Contract','function stake()'],
+  ['Common Mint','function mint()'],
+  ['Common Mint','function mint(uint256 quantity)'],
+  ['Common Mint','function mint(address to)'],
+  ['Common Mint','function mint(address to,uint256 quantity)'],
+  ['Common Mint','function mint(uint256 id,uint256 amount)'],
+  ['Common Mint','function mint(address to,uint256 id,uint256 amount)'],
+  ['Common Mint','function mint(address to,uint256 id,uint256 amount,bytes data)'],
+  ['Common Mint','function publicMint()'],
+  ['Common Mint','function publicMint(uint256 quantity)'],
+  ['Common Mint','function publicMint(address to,uint256 quantity)'],
+  ['Common Mint','function freeMint()'],
+  ['Common Mint','function freeMint(uint256 quantity)'],
+  ['Common Mint','function freeMint(address to)'],
+  ['Common Mint','function safeMint(address to)'],
+  ['Common Mint','function safeMint(address to,uint256 tokenId)'],
+  ['Common Mint','function batchMint(uint256 quantity)'],
+  ['Common Mint','function batchMint(address to,uint256 quantity)'],
+  ['Common Mint','function mintBatch(uint256 quantity)'],
+  ['Common Mint','function mintBatch(address to,uint256 quantity)'],
+  ['Common Mint','function mintTo(address to)'],
+  ['Common Mint','function mintTo(address to,uint256 quantity)'],
+  ['Common Mint','function mintNFT()'],
+  ['Common Mint','function mintNFT(uint256 quantity)'],
+  ['Common Mint','function mintPublic()'],
+  ['Common Mint','function mintPublic(uint256 quantity)'],
+  ['Common Mint','function mintTokens(uint256 quantity)'],
+  ['Common Mint','function mintMany(uint256 quantity)'],
+  ['Common Mint','function mintWithETH()'],
+  ['Common Mint','function mintWithETH(uint256 quantity)'],
+  ['Common Mint','function reserve()'],
+  ['Common Mint','function reserve(uint256 quantity)'],
+  ['Common Mint','function reserveMint()'],
+  ['Common Mint','function reserveMint(uint256 quantity)'],
+  ['Common Mint','function purchase()'],
+  ['Common Mint','function purchase(uint256 quantity)'],
+  ['Common Mint','function purchase(address to,uint256 quantity)'],
+  ['Common Mint','function buy(uint256 quantity)']
 ].map(([source,abi])=>{const iface=new Interface([abi]); const fragment=iface.fragments[0]; return {source,iface,fragment,signature:fragment.format('sighash'),selector:fragment.selector.toLowerCase()};});
 
 const entries=[];
@@ -111,4 +153,88 @@ export function decodeCatalog(input) {
     } catch { /* Malformed or colliding calldata. */ }
   }
   return matches;
+}
+
+function formatArgValue(arg) {
+  const v = arg?.value;
+  if (typeof v === 'string') {
+    if (/^0x[0-9a-fA-F]{40}$/.test(v)) return `${v.slice(0, 6)}…${v.slice(-4)}`;
+    if (/^0x[0-9a-fA-F]{16,}$/.test(v)) return `${v.slice(0, 10)}…(${(v.length - 2) / 2}B)`;
+    if (v.length > 24) return `${v.slice(0, 18)}…`;
+    return v;
+  }
+  if (Array.isArray(v)) return `[${v.length}]`;
+  return String(v ?? '');
+}
+
+export function formatArgsSummary(args) {
+  if (!Array.isArray(args) || !args.length) return '';
+  return args.slice(0, 4).map(arg => {
+    const val = formatArgValue(arg);
+    const label = arg.name && !/^arg\d+$/.test(arg.name) ? `${arg.name}=` : '';
+    return `${label}${val}`;
+  }).join(', ') + (args.length > 4 ? `, +${args.length - 4}` : '');
+}
+
+const remoteSelectorCache = new Map();
+
+async function lookupRemoteSignatures(selector, fetchImpl = globalThis.fetch) {
+  if (remoteSelectorCache.has(selector)) return remoteSelectorCache.get(selector);
+  if (typeof fetchImpl !== 'function') return [];
+  try {
+    const url = `https://api.openchain.xyz/signature-database/v1/lookup?function=${encodeURIComponent(selector)}&filter=true`;
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    const rows = body?.result?.function?.[selector] ?? [];
+    const sigs = [...new Set(rows.map(r => r?.name).filter(s => typeof s === 'string' && /^[A-Za-z_][A-Za-z0-9_]*\(.*\)$/.test(s)))];
+    if (remoteSelectorCache.size >= 512) remoteSelectorCache.delete(remoteSelectorCache.keys().next().value);
+    remoteSelectorCache.set(selector, sigs);
+    return sigs;
+  } catch {
+    return [];
+  }
+}
+
+function tryDecodeSignature(signature, input) {
+  try {
+    const iface = new Interface([`function ${signature}`]);
+    const fragment = iface.fragments[0];
+    if (!fragment || fragment.selector.toLowerCase() !== input.slice(0, 10).toLowerCase()) return null;
+    const values = iface.decodeFunctionData(fragment, input);
+    if (iface.encodeFunctionData(fragment, values).toLowerCase() !== input.toLowerCase()) return null;
+    return {
+      signature: fragment.format('sighash'),
+      source: 'openchain',
+      args: fragment.inputs.map((p, i) => ({ name: p.name || `arg${i}`, nameCandidates: [], type: p.format('sighash'), value: plain(values[i]) }))
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveMethodSignature(input, { allowRemote = false, fetchImpl = globalThis.fetch } = {}) {
+  if (typeof input !== 'string' || !/^0x(?:[0-9a-fA-F]{2})+$/.test(input) || input.length < 10) return null;
+  const selector = input.slice(0, 10).toLowerCase();
+  const local = input.length <= 16384 ? decodeCatalog(input) : [];
+  if (local.length === 1) {
+    return { selector, signature: local[0].signature, args: local[0].args, argsSummary: formatArgsSummary(local[0].args), source: 'local', conflictCount: 0 };
+  }
+  if (local.length > 1) {
+    const unique = [...new Set(local.map(m => m.signature))];
+    return { selector, signature: unique[0], args: local[0].args, argsSummary: unique.length === 1 ? formatArgsSummary(local[0].args) : '', source: 'local', conflictCount: unique.length > 1 ? unique.length : 0 };
+  }
+  if (!allowRemote || input.length > 16384) return null;
+  const remoteSigs = await lookupRemoteSignatures(selector, fetchImpl);
+  const decoded = remoteSigs.map(sig => tryDecodeSignature(sig, input)).filter(Boolean);
+  if (!decoded.length) return null;
+  const preferred = decoded.find(d => /^(mint|publicMint|freeMint|safeMint|batchMint|mintBatch|claim|reserve|buy|purchase|swap)/i.test(d.signature)) ?? decoded[0];
+  return {
+    selector,
+    signature: preferred.signature,
+    args: preferred.args,
+    argsSummary: formatArgsSummary(preferred.args),
+    source: 'openchain',
+    conflictCount: 0
+  };
 }

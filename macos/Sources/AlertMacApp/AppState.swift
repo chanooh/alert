@@ -113,7 +113,7 @@ final class AppState: ObservableObject {
         configRepo: ConfigRepository = ConfigRepository(),
         keychain: KeychainStore = KeychainStore(),
         historyStore: HistoryStore = HistoryStore(fileUrl: AppStoragePaths.historyFileUrl),
-        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 4),
+        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 5),
         tradeEngine: TradeEngine = LiveTradeEngine()
     ) {
         self.configRepo = configRepo
@@ -401,6 +401,14 @@ final class AppState: ObservableObject {
 
     func tradeHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] {
         await tradeEngine.transactionHistory(chainId: chainId, token: token, settings: settings)
+    }
+
+    func analyzeMint(chainId: Int, txHash: String, wallet: String) async -> MintAnalysisSnapshot {
+        await tradeEngine.analyzeMint(chainId: chainId, txHash: txHash, wallet: wallet, settings: config.trade)
+    }
+
+    func executeMint(analysisId: String, chainId: Int, count: Int, gas: GasPreset) async -> MintBurstExecutionResult {
+        await tradeEngine.executeMint(analysisId: analysisId, chainId: chainId, count: count, gas: gas, settings: config.trade)
     }
 
     private func enrichmentKey(for digest: AlertSummaryDigest, chainId: Int) -> String {

@@ -504,6 +504,8 @@ public actor LiveTradeEngine: TradeEngine {
                 walletAddress: row["wallet"] as? String ?? wallet,
                 targetContract: row["target"] as? String ?? "",
                 methodSelector: row["selector"] as? String ?? "",
+                methodSignature: row["methodSignature"] as? String ?? "",
+                methodArgsSummary: row["methodArgsSummary"] as? String ?? "",
                 outLeg: parseLeg(row["outLeg"]),
                 inLeg: parseLeg(row["inLeg"]),
                 walletTokenBalance: wBal,
@@ -515,6 +517,86 @@ public actor LiveTradeEngine: TradeEngine {
             )
         } catch {
             return nil
+        }
+    }
+
+    public func analyzeMint(chainId: Int, txHash: String, wallet: String, settings: TradeSettings) async -> MintAnalysisSnapshot {
+        do {
+            try await ensureInitialized(settings)
+            var params: [String: Any] = ["chainId": chainId, "txHash": txHash]
+            if !wallet.isEmpty { params["wallet"] = wallet }
+            let data = try await worker.call(method: "analyzeMint", params: params, timeout: .seconds(15))
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw TradeProcess.WorkerError.invalidResponse
+            }
+            return MintAnalysisSnapshot(
+                analysisId: row["analysisId"] as? String ?? "",
+                chainId: chainId,
+                txHash: row["txHash"] as? String ?? txHash,
+                to: row["to"] as? String ?? "",
+                selector: row["selector"] as? String ?? "",
+                methodSignature: row["methodSignature"] as? String ?? "",
+                methodArgsSummary: row["methodArgsSummary"] as? String ?? "",
+                tokenSymbol: row["tokenSymbol"] as? String ?? "",
+                tokenName: row["tokenName"] as? String ?? "",
+                valueWei: row["valueWei"] as? String ?? "0",
+                valueFormatted: row["valueFormatted"] as? String ?? "0",
+                nativeSymbol: row["nativeSymbol"] as? String ?? settings.chainNativeSymbol(chainId: chainId),
+                replayable: row["replayable"] as? Bool == true,
+                mode: row["mode"] as? String ?? "",
+                replacedWalletCount: row["replacedWalletCount"] as? Int ?? 0,
+                simOk: row["simOk"] as? Bool == true,
+                simError: row["simError"] as? String ?? "",
+                estimatedGas: row["estimatedGas"] as? String ?? "",
+                myAddress: row["myAddress"] as? String ?? "",
+                myNativeBalance: (row["myNativeBalance"] as? String).map { AlertAmountFormatter.compactDecimal($0) },
+                reason: row["reason"] as? String ?? ""
+            )
+        } catch {
+            return MintAnalysisSnapshot(chainId: chainId, txHash: txHash, reason: error.localizedDescription)
+        }
+    }
+
+    public func executeMint(analysisId: String, chainId: Int, count: Int, gas: GasPreset, settings: TradeSettings) async -> MintBurstExecutionResult {
+        do {
+            try await ensureInitialized(settings)
+            let multiplier: Int
+            switch gas {
+            case .standard: multiplier = 10_000
+            case .fast: multiplier = 13_000
+            case .turbo: multiplier = 18_000
+            }
+            let data = try await worker.call(
+                method: "executeMint",
+                params: ["analysisId": analysisId, "count": count, "gasMultiplierBps": multiplier],
+                timeout: .seconds(60)
+            )
+            guard let row = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw TradeProcess.WorkerError.invalidResponse
+            }
+            let prefix = TradeChain.from(chainId: chainId)?.explorerTxPrefix ?? ""
+            let rows = (row["results"] as? [[String: Any]] ?? []).map { item -> MintBurstTxResult in
+                let hash = item["txHash"] as? String ?? ""
+                return MintBurstTxResult(
+                    index: item["index"] as? Int ?? 0,
+                    nonce: item["nonce"] as? Int ?? 0,
+                    txHash: hash,
+                    status: item["status"] as? String ?? "unknown",
+                    error: item["error"] as? String ?? "",
+                    explorerUrl: (prefix.isEmpty || hash.isEmpty) ? "" : prefix + hash
+                )
+            }
+            return MintBurstExecutionResult(
+                chainId: chainId,
+                to: row["to"] as? String ?? "",
+                count: row["count"] as? Int ?? count,
+                valueFormatted: row["valueFormatted"] as? String ?? "0",
+                nativeSymbol: row["nativeSymbol"] as? String ?? settings.chainNativeSymbol(chainId: chainId),
+                results: rows,
+                error: nil
+            )
+        } catch {
+            return MintBurstExecutionResult(chainId: chainId, error: error.localizedDescription)
         }
     }
 

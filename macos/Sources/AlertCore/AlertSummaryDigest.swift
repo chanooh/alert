@@ -126,6 +126,8 @@ public struct AlertTxEnrichment: Codable, Equatable, Sendable {
     public let walletAddress: String
     public let targetContract: String
     public let methodSelector: String
+    public let methodSignature: String
+    public let methodArgsSummary: String
     public let outLeg: AlertFlowLeg?
     public let inLeg: AlertFlowLeg?
     public let walletTokenBalance: String?
@@ -144,6 +146,8 @@ public struct AlertTxEnrichment: Codable, Equatable, Sendable {
         walletAddress: String = "",
         targetContract: String = "",
         methodSelector: String = "",
+        methodSignature: String = "",
+        methodArgsSummary: String = "",
         outLeg: AlertFlowLeg? = nil,
         inLeg: AlertFlowLeg? = nil,
         walletTokenBalance: String? = nil,
@@ -161,6 +165,8 @@ public struct AlertTxEnrichment: Codable, Equatable, Sendable {
         self.walletAddress = walletAddress
         self.targetContract = targetContract
         self.methodSelector = methodSelector
+        self.methodSignature = methodSignature
+        self.methodArgsSummary = methodArgsSummary
         self.outLeg = outLeg
         self.inLeg = inLeg
         self.walletTokenBalance = walletTokenBalance
@@ -171,11 +177,34 @@ public struct AlertTxEnrichment: Codable, Equatable, Sendable {
         self.isFinalized = isFinalized
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chainId = try c.decode(Int.self, forKey: .chainId)
+        txHash = try c.decode(String.self, forKey: .txHash)
+        tokenAddress = try c.decodeIfPresent(String.self, forKey: .tokenAddress) ?? ""
+        tokenSymbol = try c.decodeIfPresent(String.self, forKey: .tokenSymbol) ?? ""
+        tokenName = try c.decodeIfPresent(String.self, forKey: .tokenName) ?? ""
+        walletAddress = try c.decodeIfPresent(String.self, forKey: .walletAddress) ?? ""
+        targetContract = try c.decodeIfPresent(String.self, forKey: .targetContract) ?? ""
+        methodSelector = try c.decodeIfPresent(String.self, forKey: .methodSelector) ?? ""
+        methodSignature = try c.decodeIfPresent(String.self, forKey: .methodSignature) ?? ""
+        methodArgsSummary = try c.decodeIfPresent(String.self, forKey: .methodArgsSummary) ?? ""
+        outLeg = try c.decodeIfPresent(AlertFlowLeg.self, forKey: .outLeg)
+        inLeg = try c.decodeIfPresent(AlertFlowLeg.self, forKey: .inLeg)
+        walletTokenBalance = try c.decodeIfPresent(String.self, forKey: .walletTokenBalance)
+        myTokenBalance = try c.decodeIfPresent(String.self, forKey: .myTokenBalance)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        blockHeight = try c.decodeIfPresent(Int.self, forKey: .blockHeight)
+        blockHash = try c.decodeIfPresent(String.self, forKey: .blockHash)
+        isFinalized = try c.decodeIfPresent(Bool.self, forKey: .isFinalized) ?? false
+    }
+
     public func historicalSummary(showCachedStatus: Bool = false) -> AlertTxEnrichment {
         let notes = [note, showCachedStatus && !isFinalized ? "上次解析，链上状态待核对" : nil].compactMap { $0 }
         return AlertTxEnrichment(
             chainId: chainId, txHash: txHash, tokenAddress: tokenAddress, tokenSymbol: tokenSymbol, tokenName: tokenName,
             walletAddress: walletAddress, targetContract: targetContract, methodSelector: methodSelector,
+            methodSignature: methodSignature, methodArgsSummary: methodArgsSummary,
             outLeg: outLeg, inLeg: inLeg, note: notes.isEmpty ? nil : notes.joined(separator: " · "),
             blockHeight: blockHeight, blockHash: blockHash, isFinalized: isFinalized
         )
@@ -214,6 +243,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
     public let payerWallet: String
     public let targetContract: String
     public let methodSelector: String
+    public let methodSignature: String
+    public let methodArgsSummary: String
     public let tokenAddress: String
     public let tokenSymbol: String
     public let tokenName: String
@@ -257,6 +288,19 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         if !tokenName.isEmpty { return tokenName }
         if !tokenAddress.isEmpty { return AlertTextParser.abbreviate(tokenAddress, head: 6, tail: 4) }
         return "—"
+    }
+
+    public var methodDisplayTitle: String {
+        if !methodSignature.isEmpty { return methodSignature }
+        return methodSelector
+    }
+
+    public var compactCallBadge: String {
+        guard !methodSignature.isEmpty else { return "" }
+        let fnName = methodSignature.split(separator: "(", maxSplits: 1).first.map(String.init) ?? methodSignature
+        if methodArgsSummary.isEmpty { return "\(fnName)()" }
+        let clipped = methodArgsSummary.count > 28 ? String(methodArgsSummary.prefix(27)) + "…" : methodArgsSummary
+        return "\(fnName)(\(clipped))"
     }
 
     public var canEnrichOnChain: Bool {
@@ -330,6 +374,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         let resolvedWallet = payerWallet.isEmpty ? enrichment.walletAddress : payerWallet
         let resolvedTarget = targetContract.isEmpty ? enrichment.targetContract : targetContract
         let resolvedSelector = methodSelector.isEmpty ? enrichment.methodSelector : methodSelector
+        let resolvedSignature = !enrichment.methodSignature.isEmpty ? enrichment.methodSignature : methodSignature
+        let resolvedArgsSummary = !enrichment.methodArgsSummary.isEmpty ? enrichment.methodArgsSummary : methodArgsSummary
         func upgradeFallbackLeg(_ leg: AlertFlowLeg?) -> AlertFlowLeg? {
             guard let leg, !resolvedSymbol.isEmpty, !resolvedToken.isEmpty else { return leg }
             if leg.assetAddress.lowercased() == resolvedToken.lowercased() && (leg.symbol.hasPrefix("0x") || leg.symbol.contains("...")) {
@@ -365,6 +411,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             payerWallet: resolvedWallet,
             targetContract: resolvedTarget,
             methodSelector: resolvedSelector,
+            methodSignature: resolvedSignature,
+            methodArgsSummary: resolvedArgsSummary,
             tokenAddress: resolvedToken,
             tokenSymbol: resolvedSymbol,
             tokenName: resolvedName,
@@ -667,6 +715,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             payerWallet: payerWallet,
             targetContract: targetContract,
             methodSelector: methodSelector,
+            methodSignature: "",
+            methodArgsSummary: "",
             tokenAddress: tokenAddress,
             tokenSymbol: knownQuoteSymbol(tokenAddress, chainId: chainId) ?? "",
             tokenName: "",
@@ -711,7 +761,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             isWalletMonitorAlert: true, actionKind: kind, isNftMint: event.kind == "nft-mint",
             nftTokenId: event.tokenId ?? "", chain: chain, chainId: id, chainDisplayName: custom?.name ?? chain?.displayName ?? event.chain,
             protocolLabel: event.protocol ?? "", groups: event.groups, payerWallet: event.wallet ?? "", targetContract: event.target ?? "",
-            methodSelector: event.selector ?? "", tokenAddress: token,
+            methodSelector: event.selector ?? "", methodSignature: "", methodArgsSummary: "", tokenAddress: token,
             tokenSymbol: event.flows.first { $0.asset == token }?.symbol ?? knownQuoteSymbol(token, chainId: id) ?? "",
             tokenName: "", txHash: event.txId, txExplorerUrl: explorer.isEmpty ? "" : explorer + event.txId,
             destinationChain: event.destination ?? "", outLeg: outgoing?.display, inLeg: incoming?.display,

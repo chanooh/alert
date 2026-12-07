@@ -15,7 +15,8 @@ import { AutoDexClient } from './auto-dex.mjs';
 import { KyberClient } from './kyber.mjs';
 import { EvmWalletHoldings, mergeWalletHoldings } from './wallet-holdings.mjs';
 import { valuedHolding } from './portfolio-prices.mjs';
-import { decodeCatalog } from './signature-catalog.mjs';
+import { decodeCatalog, resolveMethodSignature } from './signature-catalog.mjs';
+import { analyzeSimpleMint, executeSimpleMint } from './mint-replay.mjs';
 
 const erc20 = new Interface(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function name() view returns (string)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)']);
 const withdrawalTopic = id('Withdrawal(address,uint256)').toLowerCase();
@@ -459,6 +460,8 @@ export class TradeRuntime {
       if (wBal != null) walletTokenBalance = formatUnitsExact(wBal, targetMeta.decimals);
       if (mBal != null) myTokenBalance = formatUnitsExact(mBal, targetMeta.decimals);
     }
+    const methodPromise = selector ? resolveMethodSignature(tx.input, { allowRemote: true }).catch(() => null) : Promise.resolve(null);
+    const methodInfo = await methodPromise;
     return {
       chainId,
       txHash: txHash.toLowerCase(),
@@ -469,6 +472,8 @@ export class TradeRuntime {
       wallet: actor,
       target,
       selector,
+      methodSignature: methodInfo?.signature ?? '',
+      methodArgsSummary: methodInfo?.argsSummary ?? '',
       token: targetToken,
       tokenSymbol: targetMeta?.symbol ?? '',
       tokenName: targetMeta?.name ?? '',
@@ -478,16 +483,57 @@ export class TradeRuntime {
       myTokenBalance,
       note: readOnly ? [
         receipt.status==='0x0'?'交易执行失败':null,
-        selector ? (()=>{const candidates=[...new Set((tx.input.length<=16384?decodeCatalog(tx.input):[]).map(match=>match.signature))];
-          if (candidates.length===1) return `ABI 候选：${candidates[0]}`;
+        selector && !methodInfo?.signature ? (()=>{
+          const candidates=[...new Set((tx.input.length<=16384?decodeCatalog(tx.input):[]).map(match=>match.signature))];
           if (candidates.length>1) return `ABI 签名冲突（${candidates.length} 个候选）`;
-          return (hasSwapEvent || hasNftTransfer || (outLeg && inLeg)) ? null : '未匹配本地 ABI';})():null,
+          return (hasSwapEvent || hasNftTransfer || (outLeg && inLeg)) ? null : '未匹配本地 ABI';
+        })():null,
         v4NativeIn>0n?'原生币流入来自 V4 Swap 事件':null,
         okxNativeReturn>0n&&!inLeg?.estimated&&!nativeDelta?'原生币流入来自 OKX 路由事件':null,
         unwrappedNative>0n&&inLeg?.estimated?'原生币流入为解包估算，未核实最终收款方':null,
         txValue>0n&&outLeg?.estimated?'原生币为交易附带金额，未扣退款':null,
       ].filter(Boolean).join(' · '):undefined
     };
+  }
+  async analyzeMint({ chainId, txHash, wallet } = {}) {
+    const pool = this.pool(chainId);
+    const nativeDecimals = this.nativeDecimals?.get(chainId) ?? 18;
+    const nativeSymbol = NATIVE_SYMBOL_BY_CHAIN[chainId] ?? '原生币';
+    const result = await analyzeSimpleMint(pool, {
+      chainId,
+      txHash,
+      wallet,
+      myAddress: this.address || '',
+      nativeDecimals,
+      nativeSymbol,
+      readTokenMeta: (p, cid, addr) => this.readTokenMeta(p, cid, addr)
+    });
+    const analysisId = randomUUID();
+    this.mintPlans ??= new Map();
+    if (this.mintPlans.size >= 64) this.mintPlans.delete(this.mintPlans.keys().next().value);
+    this.mintPlans.set(analysisId, result);
+    return { analysisId, ...result };
+  }
+  async executeMint({ analysisId, count = 1, gasMultiplierBps = 13000 } = {}) {
+    if (!this.signer || !this.address) throw new RuntimeError('NOT_INITIALIZED', '主钱包未加载，请先检查 WalletVault 配置');
+    const plan = this.mintPlans?.get(analysisId);
+    if (!plan) throw new RuntimeError('ANALYSIS_NOT_FOUND', 'Mint 解析结果已过期，请点击刷新重新解析');
+    const pool = this.pool(plan.chainId);
+    const previous = this.queues.get(plan.chainId) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(() => executeSimpleMint(pool, {
+      chainId: plan.chainId,
+      plan,
+      count,
+      gasMultiplierBps,
+      signer: this.signer,
+      address: this.address,
+      nonces: this.nonces,
+      journal: this.journal,
+      feesFn: (p, m) => this.fees(p, m)
+    }));
+    this.queues.set(plan.chainId, current);
+    current.finally(() => { if (this.queues.get(plan.chainId) === current) this.queues.delete(plan.chainId); }).catch(() => {});
+    return current;
   }
   async portfolio({ chainId, discoverHoldings=false, credentialsFile, proxy } = {}) {
     if (!this.signer || !this.journal) throw new RuntimeError('NOT_INITIALIZED', 'Call init first');

@@ -76,6 +76,10 @@ struct DetailView: View {
                 }
 
                 if appState.config.trade.enabled {
+                    if (digest.actionKind == .mint || digest.actionKind == .paidContract || digest.actionKind == .paidCluster),
+                       digest.chain?.isEvm == true, !digest.txHash.isEmpty {
+                        QuickMintCardView(appState: appState, item: item, digest: digest)
+                    }
                     QuickTradeCardView(appState: appState, item: item)
                 }
 
@@ -379,6 +383,20 @@ private struct AlertHeroSummaryCard: View {
                     .help(digest.tokenAddress.isEmpty ? digest.tokenDisplayLabel : "\(digest.tokenDisplayLabel)\n\(digest.tokenAddress)")
                 }
 
+                if !digest.compactCallBadge.isEmpty {
+                    Text(digest.compactCallBadge)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.accentColor.opacity(0.11), in: Capsule())
+                        .help(digest.methodArgsSummary.isEmpty
+                              ? "\(digest.methodSignature) (\(digest.methodSelector))"
+                              : "\(digest.methodSignature)\n参数：\(digest.methodArgsSummary)\nSelector：\(digest.methodSelector)")
+                }
+
                 if !digest.protocolLabel.isEmpty {
                     Text(digest.protocolLabel)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -593,8 +611,8 @@ private struct AlertHeroSummaryCard: View {
                 )
 
                 IdentityChipCard(
-                    title: digest.methodSelector.isEmpty ? "交互合约" : "交互合约 · \(digest.methodSelector)",
-                    subtitle: nil,
+                    title: digest.methodDisplayTitle.isEmpty ? "交互合约" : "交互合约 · \(digest.methodDisplayTitle)",
+                    subtitle: digest.methodArgsSummary.isEmpty ? nil : digest.methodArgsSummary,
                     address: digest.targetContract,
                     highlighted: false,
                     accent: .secondary,
