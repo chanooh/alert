@@ -12,6 +12,7 @@ import {
 } from "./security.js";
 import { AlertStore } from "./store.js";
 import { parseWalletEvent } from "./wallet-event.js";
+import { makeMirrorAlerts, mirrorBrokerUrl, parseMirrors, type AlertMirror } from "./mirrors.js";
 
 const required = (name: string): string => {
   const value = process.env[name]?.trim();
@@ -25,6 +26,25 @@ const defaultDeviceId = required("DEVICE_ID");
 const deviceApiToken = required("DEVICE_API_TOKEN");
 const hmacSecret = required("DEVICE_HMAC_SECRET");
 const mqttUrl = required("MQTT_URL");
+const mirrorFile = process.env.ALERT_MIRRORS_FILE;
+let mirrors: AlertMirror[] = [];
+let mirrorMqttUrl: string | undefined;
+let mirrorConfigError = false;
+if (mirrorFile) {
+  try {
+    mirrors = parseMirrors(JSON.parse(readFileSync(mirrorFile, "utf8")), defaultDeviceId, hmacSecret);
+    const configured = process.env.MIRROR_MQTT_URL?.trim();
+    if (mirrors.length && !configured) throw new Error("Mirror MQTT URL missing");
+    mirrorMqttUrl = mirrors.length ? mirrorBrokerUrl(configured!, mqttUrl) : undefined;
+  } catch {
+    mirrors = [];
+    mirrorMqttUrl = undefined;
+    mirrorConfigError = true;
+    console.error("Mirror configuration invalid; mirroring disabled");
+  }
+}
+const mirrorIds = new Set(mirrors.map((mirror) => mirror.deviceId));
+const mirrorKeys = new Map(mirrors.map((mirror) => [mirror.deviceId, mirror.hmacSecret]));
 const healthTokenFile = process.env.WM_WATCHDOG_TOKEN_FILE;
 const healthToken = healthTokenFile ? readFileSync(healthTokenFile, "utf8").trim() : undefined;
 if (healthTokenFile && !/^[0-9a-f]{64}$/.test(healthToken ?? "")) throw new Error("invalid WalletMonitor watchdog credential");
@@ -40,8 +60,15 @@ const healthMessages: Record<string, string> = {
   recovered: "故障期间未能送出告警，现已恢复。详情可查服务器日志。",
 };
 
-const store = new AlertStore(new URL("../data/alerts.json", import.meta.url).pathname);
+const store = new AlertStore(process.env.ALERT_DATA_FILE || new URL("../data/alerts.json", import.meta.url).pathname);
 await store.init();
+if (!mirrorConfigError) await store.cancelInvalidMirrors((record) => {
+  const secret = mirrorKeys.get(record.deviceId);
+  if (!secret) return false;
+  const expected = signAlert(record, secret);
+  return secureEqual(record.signature, expected.signature) &&
+    (!record.walletEvent || secureEqual(record.walletEventSignature, expected.walletEventSignature!));
+});
 
 const publisher = new AlertMqttPublisher(
   mqttUrl,
@@ -49,6 +76,10 @@ const publisher = new AlertMqttPublisher(
   process.env.MQTT_PASSWORD,
 );
 await publisher.connect();
+const mirrorPublisher = mirrors.length && mirrorMqttUrl ? new AlertMqttPublisher(
+  mirrorMqttUrl, process.env.MIRROR_MQTT_USERNAME, process.env.MIRROR_MQTT_PASSWORD,
+) : null;
+if (mirrorPublisher) void mirrorPublisher.connect().catch(() => console.error("Mirror MQTT connection unavailable; will retry"));
 await publisher.subscribeAcknowledgements(async (topic, payload) => {
   let acknowledgement: SignedAcknowledgement;
   try {
@@ -57,7 +88,7 @@ await publisher.subscribeAcknowledgements(async (topic, payload) => {
     return;
   }
 
-  if (topic !== `alert/${acknowledgement.deviceId}/ack`) return;
+  if (topic !== `alert/${acknowledgement.deviceId}/ack` || mirrorIds.has(acknowledgement.deviceId)) return;
   if (!verifyAcknowledgement(acknowledgement, hmacSecret)) return;
 
   const record = store.get(acknowledgement.id);
@@ -71,31 +102,36 @@ app.use(express.json({ limit: "32kb" }));
 
 const levels = new Set(["info", "warning", "urgent", "critical"] as const);
 const publishing = new Set<string>();
+const publishingMirrors = new Set<string>();
 const retryDelayUntil = new Map<string, number>();
 const priority = { critical: 0, urgent: 1, warning: 2, info: 3 };
 function flushDeliveries(): void {
-  if (!publisher.isConnected() || publishing.size >= 4) return;
+  if (!publisher.isConnected() && !mirrorPublisher?.isConnected()) return;
   const now = Date.now();
   for (const [id, retryAt] of retryDelayUntil) if (retryAt <= now) retryDelayUntil.delete(id);
   const ready = store.pendingForRetry(now)
-    .filter(record => !publishing.has(record.id) && !retryDelayUntil.has(record.id))
+    .filter(record => !publishing.has(record.id) && !publishingMirrors.has(record.id) && !retryDelayUntil.has(record.id))
     .sort((a, b) => priority[a.level] - priority[b.level] || a.createdAt - b.createdAt);
-  for (const record of ready.slice(0, 4 - publishing.size)) {
-    publishing.add(record.id);
+  const primary = publisher.isConnected() ? ready.filter(record => record.deliveryMode !== "mirror").slice(0, Math.max(0, 4 - publishing.size)) : [];
+  const copies = mirrorPublisher?.isConnected() ? ready.filter(record => record.deliveryMode === "mirror").slice(0, Math.max(0, 1 - publishingMirrors.size)) : [];
+  for (const record of [...primary, ...copies]) {
+    const active = record.deliveryMode === "mirror" ? publishingMirrors : publishing;
+    active.add(record.id);
     void (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          publisher.publish(record),
+          (record.deliveryMode === "mirror" ? mirrorPublisher! : publisher).publish(record),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("publish timeout")), 5000); }),
         ]);
-        await store.markSent(record.id, Date.now());
+        if (record.deliveryMode === "mirror") await store.markMirrorBrokered(record.id, Date.now());
+        else await store.markSent(record.id, Date.now());
       } catch {
         retryDelayUntil.set(record.id, Date.now() + 10_000);
         console.error("MQTT publish deferred", record.id);
       } finally {
         clearTimeout(timer);
-        publishing.delete(record.id);
+        active.delete(record.id);
         setImmediate(flushDeliveries);
       }
     })();
@@ -106,7 +142,10 @@ app.get("/health", (_req, res) => {
   res.json({
     ok: true,
     mqtt: publisher.isConnected(),
-    pendingAlerts: store.list().filter((item) => item.status === "pending").length,
+    ...(mirrorPublisher ? { mirrorMqtt: mirrorPublisher.isConnected() } : {}),
+    ...(mirrorConfigError ? { mirrorConfigError: true } : {}),
+    pendingAlerts: store.list().filter((item) => item.status === "pending" && item.deliveryMode !== "mirror").length,
+    pendingMirrorAlerts: store.list().filter((item) => item.status === "pending" && item.deliveryMode === "mirror").length,
   });
 });
 
@@ -129,6 +168,10 @@ app.post("/api/alerts", async (req, res) => {
   const title = isHealth ? "WalletMonitor · 运行状态" : String(req.body?.title || "").trim();
   const message = isHealth ? `${scope}: ${healthMessages[reason]}` : String(req.body?.message || "").trim();
   const deviceId = isHealth ? defaultDeviceId : String(req.body?.deviceId || defaultDeviceId).trim();
+  if (mirrorConfigError && deviceId !== defaultDeviceId) {
+    res.status(503).json({ error: "mirror configuration unavailable" });
+    return;
+  }
 
   if (!levels.has(level as SignedAlert["level"]) || !title || !message || !deviceId) {
     res.status(400).json({ error: "level, title, message and deviceId are required" });
@@ -160,8 +203,10 @@ app.post("/api/alerts", async (req, res) => {
     ...(trade ? { trade } : {}),
     ...(walletEvent ? { walletEvent } : {}),
   };
-  const alert = signAlert(unsigned, hmacSecret);
-  await store.add(alert);
+  const signingSecret = mirrorKeys.get(deviceId) ?? hmacSecret;
+  const alert = signAlert(unsigned, signingSecret);
+  const copies = makeMirrorAlerts(alert, defaultDeviceId, mirrors);
+  await store.addBatch(alert, copies, mirrorIds.has(deviceId));
   res.status(202).json({ id: alert.id, status: "queued" });
   setImmediate(flushDeliveries);
 });
@@ -177,6 +222,10 @@ app.post("/api/alerts/:id/ack", async (req, res) => {
   const record = store.get(req.params.id);
   if (!record) {
     res.status(404).json({ error: "alert not found" });
+    return;
+  }
+  if (record.deliveryMode === "mirror") {
+    res.status(403).json({ error: "mirror does not accept acknowledgements" });
     return;
   }
   if (String(req.body?.deviceId || "") !== record.deviceId) {

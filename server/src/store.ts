@@ -3,10 +3,11 @@ import { dirname } from "node:path";
 import type { SignedAlert } from "./security.js";
 
 export type AlertRecord = SignedAlert & {
-  status: "pending" | "acked";
+  status: "pending" | "acked" | "brokered" | "cancelled";
   attempts: number;
   lastSentAt: number | null;
   ackedAt: number | null;
+  deliveryMode?: "mirror";
 };
 
 export class AlertStore {
@@ -40,24 +41,26 @@ export class AlertStore {
   }
 
   async add(alert: SignedAlert): Promise<AlertRecord> {
-    const record: AlertRecord = {
-      ...alert,
-      status: "pending",
-      attempts: 0,
-      lastSentAt: null,
-      ackedAt: null,
-    };
-    this.pendingWrites.add(record.id);
-    this.records.set(record.id, record);
+    return (await this.addBatch(alert, []))[0];
+  }
+
+  async addBatch(primary: SignedAlert, mirrors: SignedAlert[], primaryIsMirror = false): Promise<AlertRecord[]> {
+    const all = [primary, ...mirrors];
+    if (new Set(all.map((a) => a.id)).size !== all.length || all.some((a) => this.records.has(a.id))) throw new Error("Duplicate alert ID");
+    const records: AlertRecord[] = all.map((alert, index) => ({
+      ...alert, status: "pending", attempts: 0, lastSentAt: null, ackedAt: null,
+      ...(index || primaryIsMirror ? { deliveryMode: "mirror" as const } : {}),
+    }));
+    for (const record of records) { this.pendingWrites.add(record.id); this.records.set(record.id, record); }
     try {
       await this.persist();
     } catch (error) {
-      this.records.delete(record.id);
+      for (const record of records) this.records.delete(record.id);
       throw error;
     } finally {
-      this.pendingWrites.delete(record.id);
+      for (const record of records) this.pendingWrites.delete(record.id);
     }
-    return record;
+    return records;
   }
 
   async markSent(id: string, sentAt: number): Promise<void> {
@@ -66,6 +69,30 @@ export class AlertStore {
     record.attempts += 1;
     record.lastSentAt = sentAt;
     await this.persist();
+  }
+
+  async markMirrorBrokered(id: string, sentAt: number): Promise<void> {
+    const record = this.records.get(id);
+    if (!record || record.status !== "pending" || record.deliveryMode !== "mirror") return;
+    const previous = { attempts: record.attempts, lastSentAt: record.lastSentAt };
+    record.attempts += 1;
+    record.lastSentAt = sentAt;
+    record.status = "brokered";
+    try { await this.persist(); }
+    catch (error) {
+      record.attempts = previous.attempts;
+      record.lastSentAt = previous.lastSentAt;
+      record.status = "pending";
+      throw error;
+    }
+  }
+
+  async cancelInvalidMirrors(valid: (record: AlertRecord) => boolean): Promise<void> {
+    const changed = this.list().filter((record) => record.deliveryMode === "mirror" && record.status === "pending" && !valid(record));
+    if (!changed.length) return;
+    for (const record of changed) record.status = "cancelled";
+    try { await this.persist(); }
+    catch (error) { for (const record of changed) record.status = "pending"; throw error; }
   }
 
   async acknowledge(id: string, ackedAt: number): Promise<AlertRecord | null> {

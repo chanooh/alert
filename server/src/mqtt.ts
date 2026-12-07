@@ -15,16 +15,19 @@ export class AlertMqttPublisher {
 
   async connect(): Promise<void> {
     if (this.client?.connected) return;
-    this.client = mqtt.connect(this.url, {
-      username: this.username || undefined,
-      password: this.password || undefined,
-      clean: true,
-      reconnectPeriod: 5_000,
-      connectTimeout: 10_000,
-    });
-    this.client.on("message", (topic, payload) => {
-      void this.acknowledgementHandler?.(topic, payload);
-    });
+    if (!this.client) {
+      this.client = mqtt.connect(this.url, {
+        username: this.username || undefined,
+        password: this.password || undefined,
+        clean: true,
+        reconnectPeriod: 5_000,
+        connectTimeout: 10_000,
+      });
+      this.client.on("error", () => {});
+      this.client.on("message", (topic, payload) => {
+        void this.acknowledgementHandler?.(topic, payload);
+      });
+    }
 
     await new Promise<void>((resolve, reject) => {
       const client = this.client!;
