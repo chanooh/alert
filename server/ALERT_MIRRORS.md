@@ -36,7 +36,12 @@ Notifications created while the mirror configuration is invalid are not
 retroactively mirrored. Explicit non-primary targets return HTTP 503 until
 the configuration is fixed.
 
-Run the mirror broker separately from the original broker. Require TLS for
+For deployments that explicitly accept plaintext transport, set
+`MIRROR_ALLOW_INSECURE_MQTT=true` to permit a separate `mqtt://` broker. MQTT
+credentials and event contents are then visible on that network path; HMAC
+authenticates events but does not encrypt them. TLS remains the default.
+
+Run the mirror broker separately from the original broker. Prefer TLS for
 the friend's network connection, disable anonymous login, and give each friend
 a unique MQTT account with read access only to `alert/<their-device-id>/events`.
 The server publisher needs write access to the configured mirror topics. A

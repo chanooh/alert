@@ -3,12 +3,12 @@ import { signAlert, type SignedAlert } from "./security.js";
 
 export type AlertMirror = { deviceId: string; hmacSecret: string };
 
-export function mirrorBrokerUrl(raw: string, primary: string): string {
+export function mirrorBrokerUrl(raw: string, primary: string, allowInsecure = false): string {
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error("Invalid mirror MQTT URL"); }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase());
   if (!url.hostname || url.username || url.password || url.hash || url.search ||
-      !(url.protocol === "mqtts:" || url.protocol === "mqtt:" && local) || raw === primary) {
+      !(url.protocol === "mqtts:" || url.protocol === "mqtt:" && (local || allowInsecure)) || raw === primary) {
     throw new Error("Mirror MQTT must use a separate broker and TLS outside loopback");
   }
   return raw;

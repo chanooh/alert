@@ -35,7 +35,7 @@ if (mirrorFile) {
     mirrors = parseMirrors(JSON.parse(readFileSync(mirrorFile, "utf8")), defaultDeviceId, hmacSecret);
     const configured = process.env.MIRROR_MQTT_URL?.trim();
     if (mirrors.length && !configured) throw new Error("Mirror MQTT URL missing");
-    mirrorMqttUrl = mirrors.length ? mirrorBrokerUrl(configured!, mqttUrl) : undefined;
+    mirrorMqttUrl = mirrors.length ? mirrorBrokerUrl(configured!, mqttUrl, process.env.MIRROR_ALLOW_INSECURE_MQTT === "true") : undefined;
   } catch {
     mirrors = [];
     mirrorMqttUrl = undefined;

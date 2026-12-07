@@ -40,6 +40,9 @@ test("mirror configuration rejects shared keys, duplicate IDs and MQTT topic inj
 test("mirror transport requires a separate broker and TLS except on loopback", () => {
   assert.equal(mirrorBrokerUrl("mqtt://127.0.0.1:1884", "mqtt://127.0.0.1:1883"), "mqtt://127.0.0.1:1884");
   assert.equal(mirrorBrokerUrl("mqtts://broker.example:8883", "mqtt://127.0.0.1:1883"), "mqtts://broker.example:8883");
+  assert.equal(mirrorBrokerUrl("mqtt://mirror:1883", "mqtt://primary:1883", true), "mqtt://mirror:1883");
+  assert.throws(() => mirrorBrokerUrl("mqtt://mirror:1883", "mqtt://primary:1883"));
+  assert.throws(() => mirrorBrokerUrl("mqtt://primary:1883", "mqtt://primary:1883", true));
   for (const url of ["mqtt://example.com:1883", "mqtt://127.0.0.1:1883", "mqtts://u:p@example.com", "https://example.com"]) {
     assert.throws(() => mirrorBrokerUrl(url, "mqtt://127.0.0.1:1883"));
   }
