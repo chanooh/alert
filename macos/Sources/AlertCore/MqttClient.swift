@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Network
 
@@ -31,6 +30,11 @@ public final class NativeMqttReceiver: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.chanooh.alert.mac.mqtt")
     private let onAlert: @Sendable (SignedAlertEvent) -> Void
     private let onStatus: @Sendable (MqttRuntimeStatus) -> Void
+    private let clientId = NativeMqttReceiver.makeClientId()
+
+    static func makeClientId() -> String {
+        "alertmac-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+    }
 
     private var activeConfig: ConnectionConfig?
     private var generation: UInt64 = 0
@@ -141,9 +145,6 @@ public final class NativeMqttReceiver: @unchecked Sendable {
     }
 
     private func sendConnectPacket(conn: NWConnection, config: ConnectionConfig, gen: UInt64) {
-        let digest = SHA256.hash(data: Data(config.deviceId.utf8))
-        let suffix = digest.prefix(3).map { String(format: "%02x", $0) }.joined()
-        let clientId = "alert-mac-\(config.deviceId.prefix(14))-\(suffix)"
         let packet = MqttPacketCodec.encodeConnect(
             clientId: clientId,
             username: config.username.isEmpty ? nil : config.username,

@@ -3,6 +3,11 @@ import XCTest
 @testable import AlertCore
 
 final class AlertCoreTests: XCTestCase {
+    func testMacMqttClientIdentifiersAreUniqueAndPortable() {
+        let ids = Set((0..<100).map { _ in NativeMqttReceiver.makeClientId() })
+        XCTAssertEqual(ids.count, 100)
+        XCTAssertTrue(ids.allSatisfy { $0.hasPrefix("alertmac-") && $0.utf8.count <= 23 })
+    }
     func testTradeInputCandidatesPreferLabeledTokenAndTransaction() {
         let wallet = "0x" + String(repeating: "1", count: 40)
         let token = "0x" + String(repeating: "a", count: 40)
