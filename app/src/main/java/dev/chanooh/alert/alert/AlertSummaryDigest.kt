@@ -343,7 +343,7 @@ data class AlertSummaryDigest(
                 "curve-candidate" -> AlertActionBadgeKind.CURVE_CANDIDATE
                 "bridge-start", "bridge-delivered", "bridge-suspected" -> AlertActionBadgeKind.BRIDGE
                 "ido-participation" -> AlertActionBadgeKind.IDO
-                "paid-contract-cluster", "free-contract-cluster" -> AlertActionBadgeKind.PAID_CLUSTER
+                "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent" -> AlertActionBadgeKind.PAID_CLUSTER
                 "batch-gas-funding" -> AlertActionBadgeKind.BATCH_GAS
                 "paid-contract", "relay-deposit" -> AlertActionBadgeKind.PAID_CONTRACT
                 "token-mint", "nft-mint" -> AlertActionBadgeKind.MINT

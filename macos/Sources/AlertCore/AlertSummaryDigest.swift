@@ -480,7 +480,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "curve-candidate": return .curveCandidate
             case "bridge-start", "bridge-delivered", "bridge-suspected": return .bridge
             case "ido-participation": return .ido
-            case "paid-contract-cluster", "free-contract-cluster": return .paidCluster
+            case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": return .paidCluster
             case "batch-gas-funding": return .batchGas
             case "paid-contract": return .paidContract
             case "token-mint", "nft-mint": return .mint
@@ -744,7 +744,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         case "curve-candidate": kind = .curveCandidate
         case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
         case "ido-participation": kind = .ido
-        case "paid-contract-cluster", "free-contract-cluster": kind = .paidCluster
+        case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": kind = .paidCluster
         case "batch-gas-funding": kind = .batchGas
         case "paid-contract", "relay-deposit": kind = .paidContract
         case "nft-mint", "token-mint": kind = .mint
