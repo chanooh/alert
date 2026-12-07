@@ -147,6 +147,13 @@ test('EVM digest resolves V4 single/multi-hop native sells, OKX OrderRecord, and
   assert.equal(okxDigest.inLeg.amount,'0.1');
   assert.equal(okxDigest.inLeg.estimated,false);
   assert.ok(!okxDigest.note.includes('未匹配本地 ABI'));
+
+  // 4. ERC-721 vault-custody mint with unknown selector should NOT warn "未匹配本地 ABI"
+  const nftRc={transactionHash:txHash,blockHash,blockNumber:'0x20',status:'0x1',logs:[
+    {address:token,topics:[transferSig,topic('0x0000000000000000000000000000000000000000'),topic(token),hash('42')],data:'0x'},
+  ]};
+  const nftDigest=await makeRuntime({...rhTx,to:token,input:'0xfdb4489d00000000'},nftRc).txDigest({chainId:56,txHash,wallet,token,rpcUrls:['https://unit.example'],blockHash,blockHeight:32});
+  assert.ok(!nftDigest.note.includes('未匹配本地 ABI'));
 });
 
 test('Solana digest skips ComputeBudget for target program and resolves Metaplex token metadata',async()=>{

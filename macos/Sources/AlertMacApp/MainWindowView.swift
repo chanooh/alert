@@ -337,8 +337,11 @@ private struct InboxSidebarView: View {
                             let groupIds = Set(entry.groupedItems.map(\.id))
                             let selectedInGroup = appState.selectedAlertId.map { groupIds.contains($0) } ?? false
                             let allChecked = !groupIds.isEmpty && groupIds.isSubset(of: appState.selectedIds)
+                            let baseDigest = AlertSummaryDigest.parse(entry.primary, customChains: appState.config.trade.customChains)
+                            let rowDigest = appState.enrichment(for: baseDigest).map { baseDigest.merged(with: $0) } ?? baseDigest
                             AlertRowCard(
                                 entry: entry,
+                                digest: rowDigest,
                                 nowMillis: appState.nowMillis,
                                 isSelected: selectedInGroup,
                                 selectionMode: appState.selectionMode,
@@ -370,6 +373,7 @@ private struct InboxSidebarView: View {
 
 private struct AlertRowCard: View {
     let entry: InboxDisplayEntry
+    let digest: AlertSummaryDigest
     let nowMillis: Int64
     let isSelected: Bool
     let selectionMode: Bool
@@ -382,10 +386,6 @@ private struct AlertRowCard: View {
         AlertTextParser.extractEntities(from: item.message)
     }
 
-    private var digest: AlertSummaryDigest {
-        AlertSummaryDigest.parse(item)
-    }
-
     private var actionBadgeColor: Color {
         switch digest.actionKind {
         case .outerBuy: return Color(red: 0.14, green: 0.72, blue: 0.40)
@@ -395,6 +395,7 @@ private struct AlertRowCard: View {
         case .bridge: return .purple
         case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
         case .paidCluster: return .red
+        case .batchGas: return Color(red: 0.92, green: 0.48, blue: 0.12)
         case .mint: return .teal
         default: return .secondary
         }
@@ -496,6 +497,19 @@ private struct AlertRowCard: View {
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                            } else if !digest.tokenSymbol.isEmpty || !digest.tokenName.isEmpty {
+                                HStack(spacing: 4) {
+                                    Text(digest.tokenDisplayLabel)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(actionBadgeColor)
+                                        .lineLimit(1)
+                                    if digest.isNftMint && !digest.nftTokenId.isEmpty {
+                                        Text("#\(digest.nftTokenId)")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
                             } else if !digest.tokenAddress.isEmpty {
                                 Text("CA \(AlertTextParser.abbreviate(digest.tokenAddress, head: 6, tail: 4))")
                                     .font(.system(size: 11.5, design: .monospaced))

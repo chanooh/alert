@@ -269,4 +269,85 @@ final class AlertCoreTests: XCTestCase {
         XCTAssertFalse(rawFile.contains("pwd-123"))
         XCTAssertFalse(rawFile.contains("hmac-xyz"))
     }
+
+    func testVaultCustodyMintAndV150DigestParsing() {
+        let tx = "0x" + String(repeating: "ab12cd34", count: 8)
+        let vault = "0x" + String(repeating: "aa", count: 20)
+        let wallet = "0x" + String(repeating: "11", count: 20)
+        let mintItem = AlertHistoryItem(
+            id: "wm-nft-1",
+            level: .info,
+            title: "WalletMonitor · nft-mint",
+            message: """
+                bsc · nft-mint · 未最终确认
+                Alpha
+                资产 \(vault)
+                付款钱包 \(wallet)
+                交互合约 \(vault) · 0xfdb4489d
+                NFT 铸入合约金库 \(vault)
+                https://bscscan.com/tx/\(tx)
+                """,
+            createdAt: 1_750_000_000_000
+        )
+
+        let digest = AlertSummaryDigest.parse(mintItem)
+        XCTAssertEqual(digest.actionKind, .mint)
+        XCTAssertEqual(digest.groups, ["Alpha"])
+        XCTAssertEqual(digest.protocolLabel, "金库托管")
+        XCTAssertFalse(digest.protocolLabel.contains("0x"))
+
+        let enriched = digest.merged(with: AlertTxEnrichment(
+            chainId: 56,
+            txHash: tx,
+            tokenAddress: vault,
+            tokenSymbol: "DEMO",
+            tokenName: "Demo NFT",
+            walletAddress: wallet,
+            targetContract: vault,
+            methodSelector: "0xfdb4489d"
+        ))
+        XCTAssertEqual(enriched.tokenSymbol, "DEMO")
+        XCTAssertEqual(enriched.tokenName, "Demo NFT")
+        XCTAssertEqual(enriched.tokenDisplayLabel, "DEMO (Demo NFT)")
+
+        let gasItem = AlertHistoryItem(
+            id: "wm-gas-1",
+            level: .warning,
+            title: "WalletMonitor · 母钱包批量发油",
+            message: """
+                ethereum · batch-gas-funding · 未最终确认
+                Beta
+                付款钱包 \(wallet)
+                首批接收地址 0x0000000000000000000000000000000000009001
+                5 分钟内向 5 个不同地址批量分发小额 Gas；疑似启动脚本矩阵打新
+                https://etherscan.io/tx/\(tx)
+                """,
+            createdAt: 1_750_000_001_000
+        )
+        let gasDigest = AlertSummaryDigest.parse(gasItem)
+        XCTAssertEqual(gasDigest.actionKind, .batchGas)
+        XCTAssertEqual(gasDigest.groups, ["Beta"])
+        XCTAssertTrue(gasDigest.protocolLabel.isEmpty)
+        XCTAssertTrue(gasDigest.reasonNote.contains("批量分发"))
+
+        let freeClusterItem = AlertHistoryItem(
+            id: "wm-free-1",
+            level: .warning,
+            title: "WalletMonitor · 多组钱包撞车新合约",
+            message: """
+                ethereum · free-contract-cluster · 未最终确认
+                Alpha / Gamma
+                付款钱包 \(wallet)
+                交互合约 \(vault) · 0xfdb4489d
+                30 分钟内多个监控组交互同一免费新合约；疑似打新/抢白/免费 Mint
+                https://etherscan.io/tx/\(tx)
+                """,
+            createdAt: 1_750_000_002_000
+        )
+        let freeDigest = AlertSummaryDigest.parse(freeClusterItem)
+        XCTAssertEqual(freeDigest.actionKind, .paidCluster)
+        XCTAssertEqual(freeDigest.groups, ["Alpha", "Gamma"])
+        XCTAssertTrue(freeDigest.protocolLabel.isEmpty)
+        XCTAssertTrue(freeDigest.reasonNote.contains("免费新合约"))
+    }
 }

@@ -53,6 +53,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
     case ido
     case paidCluster
     case paidContract
+    case batchGas
     case mint
     case generic
 
@@ -68,6 +69,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .ido: return "IDO / 认购"
         case .paidCluster: return "多组信号"
         case .paidContract: return "付费交互"
+        case .batchGas: return "批量发油"
         case .mint: return "铸造 Mint"
         case .generic: return "系统通知"
         }
@@ -84,6 +86,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .ido: return "star.circle.fill"
         case .paidCluster: return "person.2.wave.2.fill"
         case .paidContract: return "doc.text.magnifyingglass"
+        case .batchGas: return "fuelpump.fill"
         case .mint: return "wand.and.stars"
         case .generic: return "bell.fill"
         }
@@ -327,8 +330,28 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         let resolvedWallet = payerWallet.isEmpty ? enrichment.walletAddress : payerWallet
         let resolvedTarget = targetContract.isEmpty ? enrichment.targetContract : targetContract
         let resolvedSelector = methodSelector.isEmpty ? enrichment.methodSelector : methodSelector
-        let resolvedOut = enrichment.outLeg ?? outLeg
-        let resolvedIn = enrichment.inLeg ?? inLeg
+        func upgradeFallbackLeg(_ leg: AlertFlowLeg?) -> AlertFlowLeg? {
+            guard let leg, !resolvedSymbol.isEmpty, !resolvedToken.isEmpty else { return leg }
+            if leg.assetAddress.lowercased() == resolvedToken.lowercased() && (leg.symbol.hasPrefix("0x") || leg.symbol.contains("...")) {
+                return AlertFlowLeg(
+                    amountText: leg.amountText,
+                    symbol: resolvedSymbol,
+                    assetAddress: leg.assetAddress,
+                    isEstimated: leg.isEstimated,
+                    rawAmount: leg.rawAmount
+                )
+            }
+            return leg
+        }
+        let resolvedOut = upgradeFallbackLeg(enrichment.outLeg ?? outLeg)
+        var resolvedIn = upgradeFallbackLeg(enrichment.inLeg ?? inLeg)
+        if actionKind == .mint, resolvedOut != nil, resolvedIn == nil {
+            let label = !resolvedSymbol.isEmpty ? resolvedSymbol
+                : (!resolvedName.isEmpty ? resolvedName : (nftTokenId.isEmpty ? "" : "NFT #\(nftTokenId)"))
+            if !label.isEmpty {
+                resolvedIn = AlertFlowLeg(amountText: "", symbol: label, assetAddress: resolvedToken)
+            }
+        }
         return AlertSummaryDigest(
             isWalletMonitorAlert: isWalletMonitorAlert,
             actionKind: actionKind,
@@ -409,12 +432,14 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "curve-candidate": return .curveCandidate
             case "bridge-start", "bridge-delivered", "bridge-suspected": return .bridge
             case "ido-participation": return .ido
-            case "paid-contract-cluster": return .paidCluster
+            case "paid-contract-cluster", "free-contract-cluster": return .paidCluster
+            case "batch-gas-funding": return .batchGas
             case "paid-contract": return .paidContract
             case "token-mint", "nft-mint": return .mint
             default:
                 if item.title.contains("跨链") { return .bridge }
                 if item.title.contains("IDO") || item.title.contains("认购") { return .ido }
+                if item.title.contains("批量发油") { return .batchGas }
                 if item.title.contains("多组钱包") { return .paidCluster }
                 if item.title.contains("付费交互") { return .paidContract }
                 return .generic
@@ -440,8 +465,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
 
         let knownPrefixes = [
             "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
-            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ",
-            "同类交互 ", "目标链 ", "收到 ", "NFT #", "执行失败",
+            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ",
+            "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
         ]
 
@@ -503,6 +528,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 }
                 continue
             }
+            if line.hasPrefix("NFT 铸入合约金库 ") {
+                if protocolLabel.isEmpty {
+                    protocolLabel = "金库托管"
+                }
+                continue
+            }
             if line.hasPrefix("花费 ") {
                 if parsedSpentLeg == nil {
                     parsedSpentLeg = parseAmountSymbol(String(line.dropFirst("花费 ".count)))
@@ -537,13 +568,14 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 continue
             }
             if line.hasPrefix("资产 ")
-                || line.hasPrefix("消息接收地址 ") || line.hasPrefix("同类交互 ") {
+                || line.hasPrefix("消息接收地址 ") || line.hasPrefix("首批接收地址 ") || line.hasPrefix("同类交互 ") {
                 continue
             }
             if line.hasPrefix("疑似内盘买入") || line.hasPrefix("执行失败")
                 || line.contains("未核实") || line.contains("待核实") || line.contains("未确认")
                 || line.contains("匹配") || line.contains("路由事件") || line.contains("交易带付款")
-                || line.contains("有执行日志") || line.contains("同一入口付款") {
+                || line.contains("有执行日志") || line.contains("同一入口付款")
+                || line.contains("疑似") || line.contains("批量分发") || line.contains("监控组") {
                 if reasonNote.isEmpty { reasonNote = line }
                 continue
             }
@@ -662,7 +694,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         case "curve-candidate": kind = .curveCandidate
         case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
         case "ido-participation": kind = .ido
-        case "paid-contract-cluster": kind = .paidCluster
+        case "paid-contract-cluster", "free-contract-cluster": kind = .paidCluster
+        case "batch-gas-funding": kind = .batchGas
         case "paid-contract", "relay-deposit": kind = .paidContract
         case "nft-mint", "token-mint": kind = .mint
         default: kind = .generic

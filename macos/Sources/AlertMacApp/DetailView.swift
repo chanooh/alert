@@ -316,6 +316,7 @@ private struct AlertHeroSummaryCard: View {
         case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
         case .paidCluster: return .red
         case .paidContract: return .secondary
+        case .batchGas: return Color(red: 0.92, green: 0.48, blue: 0.12)
         case .mint: return .teal
         case .generic: return .accentColor
         }
@@ -345,10 +346,44 @@ private struct AlertHeroSummaryCard: View {
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                 }
 
+                if !digest.tokenSymbol.isEmpty || !digest.tokenName.isEmpty {
+                    HStack(spacing: 5) {
+                        if !digest.tokenSymbol.isEmpty {
+                            Text(digest.tokenSymbol)
+                                .font(.system(size: 13, weight: .heavy))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        if !digest.tokenName.isEmpty && digest.tokenName.lowercased() != digest.tokenSymbol.lowercased() {
+                            Text(digest.tokenName)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if digest.isNftMint && !digest.nftTokenId.isEmpty {
+                            Text("#\(digest.nftTokenId)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(actionTint)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(actionTint.opacity(0.14), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(actionTint.opacity(0.32), lineWidth: 1)
+                    )
+                    .layoutPriority(1)
+                    .help(digest.tokenAddress.isEmpty ? digest.tokenDisplayLabel : "\(digest.tokenDisplayLabel)\n\(digest.tokenAddress)")
+                }
+
                 if !digest.protocolLabel.isEmpty {
                     Text(digest.protocolLabel)
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
                         .background(Color.primary.opacity(0.07), in: Capsule())
@@ -437,26 +472,49 @@ private struct AlertHeroSummaryCard: View {
             }
 
             // Row 3: Prominent Asset Flow Hero Banner (e.g. 0.5 BNB → 12.83M GUGUGAGA + Balances)
-            if digest.outLeg != nil || digest.inLeg != nil || isEnriching {
+            if digest.outLeg != nil || digest.inLeg != nil || isEnriching || digest.walletTokenBalance != nil || digest.myTokenBalance != nil {
                 HStack(alignment: .center, spacing: 12) {
-                    HStack(spacing: 10) {
-                        flowPill(
-                            leg: digest.outLeg,
-                            fallback: "流出",
-                            accent: digest.actionKind == .outerSell ? Color(red: 0.92, green: 0.36, blue: 0.24) : .primary
-                        )
+                    if digest.outLeg != nil || digest.inLeg != nil {
+                        HStack(spacing: 10) {
+                            flowPill(
+                                leg: digest.outLeg,
+                                fallback: "流出",
+                                accent: digest.actionKind == .outerSell ? Color(red: 0.92, green: 0.36, blue: 0.24) : .primary
+                            )
 
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(actionTint)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(actionTint)
 
-                        flowPill(
-                            leg: digest.inLeg,
-                            fallback: digest.destinationChain.isEmpty ? "目标资产" : "跨链 → \(digest.destinationChain)",
-                            accent: digest.actionKind == .outerBuy || digest.actionKind == .innerBuy || digest.actionKind == .launchBuy
-                                ? Color(red: 0.14, green: 0.72, blue: 0.40)
-                                : actionTint
-                        )
+                            flowPill(
+                                leg: digest.inLeg,
+                                fallback: !digest.tokenSymbol.isEmpty
+                                    ? digest.tokenSymbol
+                                    : (digest.destinationChain.isEmpty ? "目标资产" : "跨链 → \(digest.destinationChain)"),
+                                accent: digest.actionKind == .outerBuy || digest.actionKind == .innerBuy || digest.actionKind == .launchBuy
+                                    ? Color(red: 0.14, green: 0.72, blue: 0.40)
+                                    : actionTint
+                            )
+                        }
+                    } else if !digest.tokenSymbol.isEmpty || !digest.tokenName.isEmpty {
+                        HStack(spacing: 6) {
+                            if !digest.tokenSymbol.isEmpty {
+                                Text(digest.tokenSymbol)
+                                    .font(.system(size: 17, weight: .heavy))
+                                    .foregroundStyle(actionTint)
+                            }
+                            if !digest.tokenName.isEmpty && digest.tokenName.lowercased() != digest.tokenSymbol.lowercased() {
+                                Text(digest.tokenName)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            if digest.isNftMint && !digest.nftTokenId.isEmpty {
+                                Text("#\(digest.nftTokenId)")
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
 
                     Spacer(minLength: 8)

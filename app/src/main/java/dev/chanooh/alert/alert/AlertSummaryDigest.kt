@@ -53,6 +53,7 @@ enum class AlertActionBadgeKind(val label: String) {
     IDO("IDO / 认购"),
     PAID_CLUSTER("多组信号"),
     PAID_CONTRACT("付费交互"),
+    BATCH_GAS("批量发油"),
     MINT("铸造 Mint"),
     GENERIC("系统通知")
 }
@@ -171,8 +172,8 @@ data class AlertSummaryDigest(
     companion object {
         private val knownPrefixes = listOf(
             "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
-            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ",
-            "同类交互 ", "目标链 ", "收到 ", "NFT #", "执行失败",
+            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ",
+            "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
         )
         private val protocolMarkers = listOf(
@@ -282,6 +283,9 @@ data class AlertSummaryDigest(
                     line.startsWith("NFT #") -> {
                         if (nftTokenId.isEmpty()) nftTokenId = line.removePrefix("NFT #").trim()
                     }
+                    line.startsWith("NFT 铸入合约金库 ") -> {
+                        if (protocolLabel.isEmpty()) protocolLabel = "金库托管"
+                    }
                     line.startsWith("花费 ") -> {
                         if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("花费 "))
                     }
@@ -306,11 +310,12 @@ data class AlertSummaryDigest(
                             reasonNote = directionText
                         }
                     }
-                    line.startsWith("资产 ") || line.startsWith("消息接收地址 ") || line.startsWith("同类交互 ") -> Unit
+                    line.startsWith("资产 ") || line.startsWith("消息接收地址 ") || line.startsWith("首批接收地址 ") || line.startsWith("同类交互 ") -> Unit
                     line.startsWith("疑似内盘买入") || line.startsWith("执行失败") ||
                         line.contains("未核实") || line.contains("待核实") || line.contains("未确认") ||
                         line.contains("匹配") || line.contains("路由事件") || line.contains("交易带付款") ||
-                        line.contains("有执行日志") || line.contains("同一入口付款") -> {
+                        line.contains("有执行日志") || line.contains("同一入口付款") ||
+                        line.contains("疑似") || line.contains("批量分发") || line.contains("监控组") -> {
                         if (reasonNote.isEmpty()) reasonNote = line
                     }
                     isWm && knownPrefixes.none { line.startsWith(it) } -> {
@@ -338,7 +343,8 @@ data class AlertSummaryDigest(
                 "curve-candidate" -> AlertActionBadgeKind.CURVE_CANDIDATE
                 "bridge-start", "bridge-delivered", "bridge-suspected" -> AlertActionBadgeKind.BRIDGE
                 "ido-participation" -> AlertActionBadgeKind.IDO
-                "paid-contract-cluster" -> AlertActionBadgeKind.PAID_CLUSTER
+                "paid-contract-cluster", "free-contract-cluster" -> AlertActionBadgeKind.PAID_CLUSTER
+                "batch-gas-funding" -> AlertActionBadgeKind.BATCH_GAS
                 "paid-contract", "relay-deposit" -> AlertActionBadgeKind.PAID_CONTRACT
                 "token-mint", "nft-mint" -> AlertActionBadgeKind.MINT
                 else -> when {
@@ -350,6 +356,7 @@ data class AlertSummaryDigest(
                     item.title.contains("疑似内盘") -> AlertActionBadgeKind.CURVE_CANDIDATE
                     item.title.contains("跨链") -> AlertActionBadgeKind.BRIDGE
                     item.title.contains("IDO") || item.title.contains("认购") -> AlertActionBadgeKind.IDO
+                    item.title.contains("批量发油") -> AlertActionBadgeKind.BATCH_GAS
                     item.title.contains("多组钱包") -> AlertActionBadgeKind.PAID_CLUSTER
                     item.title.contains("付费交互") -> AlertActionBadgeKind.PAID_CONTRACT
                     isNftMint || item.title.contains("Mint") -> AlertActionBadgeKind.MINT
@@ -364,7 +371,15 @@ data class AlertSummaryDigest(
                 ?: caRegex.find(item.message)?.groupValues?.get(1)
                 ?: ""
             val txExplorerUrl = directExplorerUrl.ifEmpty { EvmChainAssets.explorerTxUrl(chainId, txHash) }
-            val tokenSymbol = EvmChainAssets.knownTokenSymbol(chainId, tokenAddress).orEmpty()
+            val legTokenSymbol = listOfNotNull(parsedReceivedLeg, parsedSpentLeg)
+                .firstOrNull { leg ->
+                    tokenAddress.isNotEmpty() &&
+                        leg.assetAddress.equals(tokenAddress, ignoreCase = true) &&
+                        leg.symbol.isNotBlank() &&
+                        !leg.symbol.startsWith("0x", ignoreCase = true)
+                }?.symbol.orEmpty()
+            val tokenSymbol = EvmChainAssets.knownTokenSymbol(chainId, tokenAddress)?.takeIf { it.isNotBlank() }
+                ?: legTokenSymbol
             val tokenShort = if (tokenSymbol.isNotEmpty()) tokenSymbol
                 else if (tokenAddress.isNotEmpty()) AlertTextParser.abbreviate(tokenAddress, 6, 4)
                 else "目标代币"

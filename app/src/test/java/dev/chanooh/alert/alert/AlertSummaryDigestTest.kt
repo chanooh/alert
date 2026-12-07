@@ -117,4 +117,71 @@ class AlertSummaryDigestTest {
         assertEquals(2, foldedPaid[0].count)
         assertTrue(AlertSummaryDigest.shouldSuppressSystemNotification(paid1, listOf(paid2)))
     }
+
+    @Test
+    fun parsesVaultCustodyMintAndV150ClusterAndBatchGasAlerts() {
+        val mintItem = AlertHistoryItem(
+            id = "nft-vault-1",
+            level = AlertLevel.INFO,
+            title = "WalletMonitor · nft-mint",
+            message = """
+                bsc · nft-mint · 未最终确认
+                Alpha
+                资产 $contractA
+                付款钱包 $walletA
+                交互合约 $contractA · 0xfdb4489d
+                NFT 铸入合约金库 $contractA
+                https://bscscan.com/tx/$hash1
+            """.trimIndent(),
+            createdAt = 6000L,
+            acknowledged = true
+        )
+        val mintDigest = AlertSummaryDigest.parse(mintItem)
+        assertEquals(AlertActionBadgeKind.MINT, mintDigest.actionKind)
+        assertEquals(listOf("Alpha"), mintDigest.groups)
+        assertEquals("金库托管", mintDigest.protocolLabel)
+        assertFalse(mintDigest.protocolLabel.contains("0x"))
+
+        val gasItem = AlertHistoryItem(
+            id = "gas-1",
+            level = AlertLevel.WARNING,
+            title = "WalletMonitor · 母钱包批量发油",
+            message = """
+                ethereum · batch-gas-funding · 未最终确认
+                Beta
+                付款钱包 $walletA
+                首批接收地址 $walletB
+                5 分钟内向 5 个不同地址批量分发小额 Gas；疑似启动脚本矩阵打新
+                https://etherscan.io/tx/$hash2
+            """.trimIndent(),
+            createdAt = 7000L,
+            acknowledged = true
+        )
+        val gasDigest = AlertSummaryDigest.parse(gasItem)
+        assertEquals(AlertActionBadgeKind.BATCH_GAS, gasDigest.actionKind)
+        assertEquals(listOf("Beta"), gasDigest.groups)
+        assertTrue(gasDigest.protocolLabel.isEmpty())
+        assertTrue(gasDigest.reasonNote.contains("批量分发"))
+
+        val clusterItem = AlertHistoryItem(
+            id = "cluster-1",
+            level = AlertLevel.WARNING,
+            title = "WalletMonitor · 多组钱包撞车新合约",
+            message = """
+                ethereum · free-contract-cluster · 未最终确认
+                Alpha / Gamma
+                付款钱包 $walletA
+                交互合约 $contractA · 0xfdb4489d
+                30 分钟内多个监控组交互同一免费新合约；疑似打新/抢白/免费 Mint
+                https://etherscan.io/tx/$hash3
+            """.trimIndent(),
+            createdAt = 8000L,
+            acknowledged = true
+        )
+        val clusterDigest = AlertSummaryDigest.parse(clusterItem)
+        assertEquals(AlertActionBadgeKind.PAID_CLUSTER, clusterDigest.actionKind)
+        assertEquals(listOf("Alpha", "Gamma"), clusterDigest.groups)
+        assertTrue(clusterDigest.protocolLabel.isEmpty())
+        assertTrue(clusterDigest.reasonNote.contains("免费新合约"))
+    }
 }

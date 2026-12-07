@@ -113,7 +113,7 @@ final class AppState: ObservableObject {
         configRepo: ConfigRepository = ConfigRepository(),
         keychain: KeychainStore = KeychainStore(),
         historyStore: HistoryStore = HistoryStore(fileUrl: AppStoragePaths.historyFileUrl),
-        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 3),
+        txEnrichmentStore: TxEnrichmentStore = TxEnrichmentStore(fileUrl: AppStoragePaths.txEnrichmentFileUrl, parserVersion: 4),
         tradeEngine: TradeEngine = LiveTradeEngine()
     ) {
         self.configRepo = configRepo
@@ -125,6 +125,7 @@ final class AppState: ObservableObject {
         self.config = configRepo.load()
         self.history = historyStore.list()
         self.selectedAlertId = self.history.first?.id
+        self.hydrateCachedEnrichments()
 
         let initialTradeSettings = self.config.trade
         Task.detached {
@@ -407,6 +408,17 @@ final class AppState: ObservableObject {
         return [String(chainId), normalize(digest.txHash), normalize(digest.payerWallet),
                 normalize(digest.tokenAddress), String(digest.blockHeight ?? -1), normalize(digest.blockHash ?? ""),
                 String(config.trade.customChain(id: chainId)?.nativeDecimals ?? -1)].joined(separator: ":")
+    }
+
+    private func hydrateCachedEnrichments() {
+        for item in history.prefix(60) {
+            let digest = AlertSummaryDigest.parse(item, customChains: config.trade.customChains)
+            guard digest.canEnrichOnChain, let chainId = digest.chainId else { continue }
+            let key = enrichmentKey(for: digest, chainId: chainId)
+            if txEnrichments[key] == nil, let saved = txEnrichmentStore.entry(for: key) {
+                cacheEnrichment(saved.summary, key: key, date: saved.savedAt)
+            }
+        }
     }
 
     func enrichment(for digest: AlertSummaryDigest) -> AlertTxEnrichment? {

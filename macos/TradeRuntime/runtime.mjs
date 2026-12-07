@@ -343,15 +343,21 @@ export class TradeRuntime {
     const wrapped = WRAPPED_NATIVE_BY_CHAIN[chainId];
     let unwrappedNative = 0n;
     let hasSwapEvent = false;
+    let hasNftTransfer = false;
     let sawWrappedTransfer = false;
     let okxNativeReturn = 0n;
     let okxFromToken = '';
     let okxFromAmount = 0n;
     let curveNativeCost = 0n;
     const v4Swaps = [];
+    const erc1155SingleTopic = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62';
+    const erc1155BatchTopic = '0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb';
     for (const log of receipt.logs ?? []) {
       const topic0 = log.topics?.[0]?.toLowerCase();
       if (SWAP_TOPICS.has(topic0)) hasSwapEvent = true;
+      if ((topic0 === transferTopic && log.topics?.length === 4) || topic0 === erc1155SingleTopic || topic0 === erc1155BatchTopic) {
+        hasNftTransfer = true;
+      }
       if (topic0 === transferTopic && log.topics?.length === 3 && /^0x[0-9a-fA-F]{64}$/.test(log.data ?? '')) {
         const asset = getAddress(log.address).toLowerCase();
         if (wrapped && asset === wrapped) sawWrappedTransfer = true;
@@ -475,7 +481,7 @@ export class TradeRuntime {
         selector ? (()=>{const candidates=[...new Set((tx.input.length<=16384?decodeCatalog(tx.input):[]).map(match=>match.signature))];
           if (candidates.length===1) return `ABI 候选：${candidates[0]}`;
           if (candidates.length>1) return `ABI 签名冲突（${candidates.length} 个候选）`;
-          return (hasSwapEvent || (outLeg && inLeg)) ? null : '未匹配本地 ABI';})():null,
+          return (hasSwapEvent || hasNftTransfer || (outLeg && inLeg)) ? null : '未匹配本地 ABI';})():null,
         v4NativeIn>0n?'原生币流入来自 V4 Swap 事件':null,
         okxNativeReturn>0n&&!inLeg?.estimated&&!nativeDelta?'原生币流入来自 OKX 路由事件':null,
         unwrappedNative>0n&&inLeg?.estimated?'原生币流入为解包估算，未核实最终收款方':null,

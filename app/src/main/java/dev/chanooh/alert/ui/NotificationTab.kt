@@ -109,6 +109,7 @@ internal fun actionTint(kind: AlertActionBadgeKind, fallback: Color): Color = wh
     AlertActionBadgeKind.IDO -> Color(0xFF0284C7)
     AlertActionBadgeKind.PAID_CLUSTER -> Color(0xFFDC2626)
     AlertActionBadgeKind.PAID_CONTRACT -> Color(0xFF64748B)
+    AlertActionBadgeKind.BATCH_GAS -> Color(0xFFEA580C)
     AlertActionBadgeKind.MINT -> Color(0xFF0D9488)
     AlertActionBadgeKind.GENERIC -> fallback
 }
@@ -988,11 +989,33 @@ fun AlertDetailSheet(
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
+                                if (digest.tokenSymbol.isNotEmpty()) {
+                                    val assetLabel = if (digest.isNftMint && digest.nftTokenId.isNotEmpty()) {
+                                        "${digest.tokenSymbol} #${digest.nftTokenId}"
+                                    } else {
+                                        digest.tokenSymbol
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = tint.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
+                                    ) {
+                                        Text(
+                                            text = assetLabel,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                                 if (digest.protocolLabel.isNotEmpty()) {
                                     SoftTagPill(
                                         text = digest.protocolLabel,
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
