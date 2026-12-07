@@ -268,7 +268,8 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
                     analysis.digest.sender.orEmpty(),
                     analysis.digest.wallet.orEmpty(),
                     myAddr,
-                    plan.methodSignature
+                    plan.methodSignature,
+                    plan.to
                 ).replayData.ifBlank { plan.replayData }
             } else plan.replayData
             engine.executeMintBurst(plan.to, plan.valueWei, finalData, count, gas)

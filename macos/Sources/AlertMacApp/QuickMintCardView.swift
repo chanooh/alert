@@ -57,12 +57,13 @@ struct QuickMintCardView: View {
 
                 Picker("", selection: $selectedGas) {
                     ForEach(GasPreset.allCases) { preset in
-                        Text(preset.label).tag(preset)
+                        Text(preset == .standard ? "1.0x" : preset == .fast ? "1.3x" : "1.8x").tag(preset)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 150)
+                .fixedSize()
                 .controlSize(.small)
+                .help("Gas 档位：1.0x 标准 / 1.3x 快速 / 1.8x 抢跑")
 
                 Button {
                     Task { await runAnalyze() }

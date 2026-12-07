@@ -34,13 +34,18 @@ function isSimpleStaticWord(wordHex) {
   return false;
 }
 
-export function inspectMintCalldata(input, { sourceFrom = '', monitoredWallet = '', myAddress = '', resolvedMethod = null } = {}) {
+export function inspectMintCalldata(input, { sourceFrom = '', monitoredWallet = '', myAddress = '', to = '', resolvedMethod = null } = {}) {
   if (typeof input !== 'string' || !/^0x(?:[0-9a-fA-F]{2})+$/.test(input) || input.length < 10) {
     return { replayable: false, mode: 'invalid', replayData: '', replacedWalletCount: 0, reason: '交易无有效 calldata' };
   }
   const selector = input.slice(0, 10).toLowerCase();
   const body = input.slice(10).toLowerCase();
   const sourceSet = new Set([sourceFrom, monitoredWallet].filter(a => /^0x[0-9a-fA-F]{40}$/.test(a)).map(a => a.toLowerCase()));
+  const allowedStaticAddrs = new Set([
+    '0x0000000000000000000000000000000000000000',
+    ...(to && /^0x[0-9a-fA-F]{40}$/.test(to) ? [to.toLowerCase()] : []),
+    ...(myAddress && /^0x[0-9a-fA-F]{40}$/.test(myAddress) ? [myAddress.toLowerCase()] : [])
+  ]);
   const myWord = /^0x[0-9a-fA-F]{40}$/.test(myAddress) ? myAddress.toLowerCase().slice(2).padStart(64, '0') : null;
 
   // Check decoded ABI for Merkle proofs / signatures / dynamic bytes
@@ -82,14 +87,21 @@ export function inspectMintCalldata(input, { sourceFrom = '', monitoredWallet = 
   const words = [];
   for (let i = 0; i < body.length; i += 64) words.push(body.slice(i, i + 64));
 
-  // If ABI is unknown, guard against unrecognized 32-byte hashes/signatures or dynamic arrays
+  // If ABI is unknown, guard against unrecognized 32-byte hashes/signatures or dynamic arrays (e.g. address[] disperse)
   const allStaticDecoded = Boolean(resolvedMethod?.args?.length) &&
     resolvedMethod.args.every(a => /^(uint\d*|int\d*|address|bool)$/.test(String(a.type || '')));
   if (!allStaticDecoded) {
-    // Reject obvious ABI dynamic array layout (e.g. offset 0x20 + length + elem)
-    const firstVal = BigInt(`0x${words[0]}`);
-    if (words.length >= 3 && firstVal === BigInt(32 * (words.length - 2)) && BigInt(`0x${words[words.length - 2]}`) === 1n && !isSimpleStaticWord(words[words.length - 1])) {
-      return { replayable: false, mode: 'proof-blocked', replayData: '', replacedWalletCount: 0, reason: '检测到动态数组/证明参数，不支持直接构造' };
+    for (let i = 0; i <= words.length - 3; i += 1) {
+      const off = BigInt(`0x${words[i]}`);
+      if (off >= BigInt((i + 1) * 32) && off % 32n === 0n) {
+        const offIdx = Number(off / 32n);
+        if (offIdx > i && offIdx <= words.length - 2) {
+          const arrLen = BigInt(`0x${words[offIdx]}`);
+          if (arrLen >= 1n && BigInt(offIdx + 1) + arrLen === BigInt(words.length)) {
+            return { replayable: false, mode: 'dynamic-array', replayData: '', replacedWalletCount: 0, reason: '检测到动态数组参数（疑似批量转账/白单数组），不支持直接构造跟打' };
+          }
+        }
+      }
     }
     if (!words.every(isSimpleStaticWord)) {
       return {
@@ -103,16 +115,31 @@ export function inspectMintCalldata(input, { sourceFrom = '', monitoredWallet = 
   }
 
   let replacedWalletCount = 0;
-  const outWords = words.map(word => {
-    if (/^0{24}[0-9a-f]{40}$/.test(word)) {
+  const outWords = [];
+  for (const word of words) {
+    if (/^0{24}[0-9a-f]{40}$/.test(word) && BigInt(`0x${word}`) > 0xffffn) {
       const addr = `0x${word.slice(24)}`;
-      if (sourceSet.has(addr) && myWord) {
-        replacedWalletCount += 1;
-        return myWord;
+      if (sourceSet.has(addr)) {
+        if (myWord) {
+          replacedWalletCount += 1;
+          outWords.push(myWord);
+        } else {
+          outWords.push(word);
+        }
+        continue;
+      }
+      if (!allowedStaticAddrs.has(addr)) {
+        return {
+          replayable: false,
+          mode: 'third-party-address',
+          replayData: '',
+          replacedWalletCount: 0,
+          reason: `参数含第三方地址 ${addr.slice(0, 6)}…${addr.slice(-4)}（疑似转账/归集而非公开 Mint），已拦截防止误发给他人`
+        };
       }
     }
-    return word;
-  });
+    outWords.push(word);
+  }
 
   return {
     replayable: true,
@@ -161,12 +188,35 @@ export async function analyzeSimpleMint(pool, {
     throw new RuntimeError('UNSUPPORTED_SOURCE', '目标地址不是合约');
   }
 
-  const inspection = inspectMintCalldata(input, {
+  // Verify the source tx actually looks like a Mint / Claim / Reserve (not a generic disperse/transfer contract!)
+  const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const ERC1155_SINGLE = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62';
+  const ERC1155_BATCH = '0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb';
+  const ZERO_TOPIC = '0x0000000000000000000000000000000000000000000000000000000000000000';
+  const hasMintLog = (receipt.logs ?? []).some(l => {
+    const t0 = l.topics?.[0]?.toLowerCase();
+    if (t0 === TRANSFER_TOPIC && (l.topics?.length === 3 || l.topics?.length === 4) && l.topics?.[1]?.toLowerCase() === ZERO_TOPIC) return true;
+    if ((t0 === ERC1155_SINGLE || t0 === ERC1155_BATCH) && l.topics?.[2]?.toLowerCase() === ZERO_TOPIC) return true;
+    return false;
+  });
+  const hasMintFn = /^(mint|publicMint|freeMint|safeMint|batchMint|mintBatch|mintTo|mintNFT|mintPublic|mintTokens|mintMany|mintWithETH|reserve|reserveMint|claim|claimNFT|claimMint|contribute|purchase)\(/i.test(resolvedMethod?.signature ?? '');
+
+  let inspection = inspectMintCalldata(input, {
     sourceFrom,
     monitoredWallet,
     myAddress,
+    to,
     resolvedMethod
   });
+  if (inspection.replayable && !hasMintLog && !hasMintFn) {
+    inspection = {
+      replayable: false,
+      mode: 'non-mint',
+      replayData: '',
+      replacedWalletCount: 0,
+      reason: '原交易无 Mint/Claim 日志且未匹配 Mint 方法（可能是转账/分发/自定义交互），不提供 Mint 跟打'
+    };
+  }
 
   let simOk = false;
   let simError = '';

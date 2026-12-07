@@ -71,6 +71,31 @@ test('inspectMintCalldata supports zero-arg, static-word, and wallet-rewritten m
   });
   assert.equal(blocked.replayable, false);
   assert.equal(blocked.mode, 'proof-blocked');
+
+  // Dynamic address[] batch disperse (like NativeBatch sending ETH to a 3rd-party wallet) MUST be blocked!
+  const otherWallet = addr('9');
+  const disperseInput = '0xeaf4afed'
+    + '0000000000000000000000000000000000000000000000000000000000000040'
+    + '0000000000000000000000000000000000000000000000000011c37937e08000'
+    + '0000000000000000000000000000000000000000000000000000000000000001'
+    + otherWallet.slice(2).padStart(64, '0');
+  const disperseBlocked = inspectMintCalldata(disperseInput, { sourceFrom: sourceWallet, myAddress: myWallet, to: addr('8') });
+  assert.equal(disperseBlocked.replayable, false);
+  assert.equal(disperseBlocked.mode, 'dynamic-array');
+
+  // Even a static mintTo(thirdPartyWallet, 1) MUST be blocked so we never pay/mint to someone else!
+  const thirdPartyMint = iface.encodeFunctionData('mint(address,uint256)', [otherWallet, 1n]);
+  const thirdPartyBlocked = inspectMintCalldata(thirdPartyMint, {
+    sourceFrom: sourceWallet,
+    myAddress: myWallet,
+    to: addr('8'),
+    resolvedMethod: {
+      signature: 'mint(address,uint256)',
+      args: [{ name: 'to', type: 'address', value: otherWallet }, { name: 'quantity', type: 'uint256', value: '1' }]
+    }
+  });
+  assert.equal(thirdPartyBlocked.replayable, false);
+  assert.equal(thirdPartyBlocked.mode, 'third-party-address');
 });
 
 test('analyzeSimpleMint and executeSimpleMint simulate and burst-broadcast sequential nonces with no value cap', async () => {
@@ -88,7 +113,13 @@ test('analyzeSimpleMint and executeSimpleMint simulate and burst-broadcast seque
     call: async (method, params) => {
       calls.push([method, params]);
       if (method === 'eth_getTransactionByHash') return { hash: txHash, from: sourceWallet, to: contract, input: sourceInput, value: `0x${valueWei.toString(16)}` };
-      if (method === 'eth_getTransactionReceipt') return { transactionHash: txHash, status: '0x1', logs: [] };
+      if (method === 'eth_getTransactionReceipt') return {
+        transactionHash: txHash, status: '0x1', logs: [{
+          address: contract,
+          topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', '0x' + '0'.repeat(64), '0x' + sourceWallet.slice(2).padStart(64, '0'), hash('1')],
+          data: '0x'
+        }]
+      };
       if (method === 'eth_getCode') return '0x60806040';
       if (method === 'eth_getBalance') return '0xde0b6b3a76400000';
       if (method === 'eth_call') return '0x';

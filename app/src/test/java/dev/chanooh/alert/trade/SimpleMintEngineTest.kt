@@ -40,6 +40,23 @@ class SimpleMintEngineTest {
         )
         assertFalse(blocked.replayable)
         assertEquals("proof-blocked", blocked.mode)
+
+        // 5. Dynamic address[] batch disperse (NativeBatch) MUST be blocked!
+        val otherWallet = "0x" + "99".repeat(20)
+        val disperseInput = "0xeaf4afed" +
+            "0000000000000000000000000000000000000000000000000000000000000040" +
+            "0000000000000000000000000000000000000000000000000011c37937e08000" +
+            "0000000000000000000000000000000000000000000000000000000000000001" +
+            otherWallet.removePrefix("0x").padStart(64, '0')
+        val disperseBlocked = SimpleMintEngine.inspectCalldata(disperseInput, sourceWallet, sourceWallet, myWallet, "", "0x" + "88".repeat(20))
+        assertFalse(disperseBlocked.replayable)
+        assertEquals("dynamic-array", disperseBlocked.mode)
+
+        // 6. Third-party recipient address in mint(address,uint256) MUST be blocked!
+        val thirdParty = EvmAbi.call("mint(address,uint256)", EvmAbi.addr(otherWallet), EvmAbi.uint(BigInteger.ONE))
+        val thirdBlocked = SimpleMintEngine.inspectCalldata(thirdParty, sourceWallet, sourceWallet, myWallet, "mint(address,uint256)", "0x" + "88".repeat(20))
+        assertFalse(thirdBlocked.replayable)
+        assertEquals("third-party-address", thirdBlocked.mode)
     }
 
     @Test
