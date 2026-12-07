@@ -17,6 +17,10 @@ const rh = new Interface([
 ]);
 const ascii = new Interface(['function buy(address token,uint256 minOut,uint256 deadline) payable',
   'function sell(address token,uint256 amount,uint256 minOut,uint256 deadline) returns (uint256)']);
+const fistgen = new Interface([
+  'function buyWithBNB(address token,uint256 minOut,address recipient,uint256 deadline) payable returns (uint256)',
+  'function buy(address token,uint256 amountIn,uint256 minOut,address recipient,uint256 deadline) returns (uint256)',
+]);
 const generic = new Interface([
   'function buy(address token,uint256 amountIn,uint256 minOut,address recipient) payable',
   'function buyExactIn(address token,uint256 amountIn,uint256 minOut,address recipient) payable',
@@ -27,6 +31,8 @@ const FOUR_CORE = '0xebe7b6c1089d9f72ad07f34e36d898e44e5e27f3';
 const WBNB = '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c';
 const RH_ROUTER = '0x32a00df7c511a882f3a7a18bcd69367880239726';
 const ASCII_PAD = '0x1dcbe79af216b6c3cd5c20aed3e4cc90d75325ec';
+const FISTGEN_ZAP = '0xdeac5a84570ec14d88da6d39ffebc65d8767abaf';
+const FISTGEN_ROUTER = '0x14ebbb25bb15ce06d8b097a9e1361a1fc7013cd9';
 const ZERO = '0x0000000000000000000000000000000000000000';
 const TRANSFER = id('Transfer(address,address,uint256)').toLowerCase();
 const SWAPS = new Set([id('Swap(address,uint256,uint256,uint256,uint256,address)').toLowerCase(), id('Swap(address,address,int256,int256,uint160,uint128,int24)').toLowerCase()]);
@@ -126,6 +132,26 @@ export async function analyzeTransaction(pool, { chainId, txHash, token: candida
       if (value === 0n) reasons.push('RH.fun source did not pay native currency');
       payment = { kind: 'native', token: null, decimals: 18 };
       plan = { kind: 'rhfun', to, token: sourceToken, payment, spender: null, withReferrer: decoded.args.length === 3 };
+    }
+  } else if (chainId === 56 && (to === FISTGEN_ZAP || to === FISTGEN_ROUTER)) {
+    protocol = 'fistgen';
+    let decoded;
+    try { decoded = fistgen.parseTransaction({ data: input, value }); } catch { /* Unsupported selector. */ }
+    if (to === FISTGEN_ZAP && decoded?.name === 'buyWithBNB' && norm(decoded.args.token) === token && value > 0n) {
+      method = 'FistGen buyWithBNB';
+      sourceAmount = value.toString();
+      payment = { kind: 'native', token: null, decimals: 18 };
+      plan = { kind: 'fistgen-zap', to: FISTGEN_ZAP, token, payment, spender: null };
+      evidence.push('fistgen-zap-buy-verified');
+    } else if (to === FISTGEN_ROUTER && decoded?.name === 'buy' && norm(decoded.args.token) === token) {
+      // Route through FistGen's official BNB Zap entry so main wallet can follow immediately using BNB without holding FIST.
+      method = 'FistGen buyWithBNB (BNB Zap)';
+      sourceAmount = null;
+      payment = { kind: 'native', token: null, decimals: 18 };
+      plan = { kind: 'fistgen-zap', to: FISTGEN_ZAP, token, payment, spender: null };
+      evidence.push('fistgen-router-buy-to-bnb-zap');
+    } else {
+      reasons.push('FistGen source is not a supported buyWithBNB or buy call');
     }
   } else if (chainId === 99901 && to === ASCII_PAD) {
     protocol = 'asciienv';
@@ -228,6 +254,8 @@ export function buildBuy(plan, amount, minOut) {
   if (plan.kind === 'catalog-inferred') return buildCatalogBuy(plan,amount,minOut,plan.recipient);
   if (plan.kind === 'asciienv') return {to:plan.to,value:amount,
     data:ascii.encodeFunctionData('buy',[plan.token,minOut,BigInt(Math.floor(Date.now()/1000)+300)])};
+  if (plan.kind === 'fistgen-zap') return { to: plan.to, value: amount,
+    data: fistgen.encodeFunctionData('buyWithBNB', [plan.token, minOut, plan.recipient, BigInt(Math.floor(Date.now() / 1000) + 300)]) };
   if (plan.kind === 'openfour') return { to: plan.to, value: plan.payment.kind === 'native' ? amount : 0n,
     data: four.encodeFunctionData('buyByBudget', [plan.token, amount, minOut, 0n, '0x']) };
   if (plan.kind === 'rhfun') {

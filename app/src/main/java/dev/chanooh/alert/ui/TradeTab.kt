@@ -717,7 +717,7 @@ internal fun TradeTab(desk: TradeDesk, seed: TradeInput?, modifier: Modifier = M
                                     )
                                     FilterChip(
                                         selected = !buy,
-                                        enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "catalog", "catalog-tuple", "static-words")),
+                                        enabled = !state.busy && (!inner || found.inner?.inner?.protocol !in setOf("openfour", "fistgen-zap", "catalog", "catalog-tuple", "static-words")),
                                         onClick = { buy = false; amount = ""; priceQuote = null },
                                         label = { Text("卖出", fontWeight = FontWeight.Bold) },
                                         modifier = Modifier.weight(1f),

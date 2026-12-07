@@ -51,6 +51,8 @@ private const val AERO_FACTORY = "0x420dd381b31aef6683db6b902084cb0ffece40da"
 private const val FOUR_HELPER = "0xf251f83e40a78868fcfa3fa4599dad6494e46034"
 private val fourManagers = listOf("", "0xec4549cadce5da21df6e6422d448034b5233bfbc", "0x5c952063c7fc8610ffdb798152d69f0b9550762b")
 private const val OPEN_FOUR = "0xebe7b6c1089d9f72ad07f34e36d898e44e5e27f3"
+private const val FISTGEN_ZAP = "0xdeac5a84570ec14d88da6d39ffebc65d8767abaf"
+private const val FISTGEN_ROUTER = "0x14ebbb25bb15ce06d8b097a9e1361a1fc7013cd9"
 private const val RH = "0x32a00df7c511a882f3a7a18bcd69367880239726"
 private const val ASCII = "0x1dcbe79af216b6c3cd5c20aed3e4cc90d75325ec"
 private val flap = mapOf(56L to "0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0",
@@ -60,7 +62,7 @@ private val flap = mapOf(56L to "0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0",
 internal fun configuredRouteAddresses(): List<String> =
     v2.values.flatMap { listOfNotNull(it.router, it.factory, it.bridge) } +
         v3.values.flatMap { listOf(it.router, it.quoter, it.factory, it.wrapped) } +
-        listOf(AERO, AERO_FACTORY, FOUR_HELPER, OPEN_FOUR, RH, ASCII) + fourManagers.drop(1) + flap.values
+        listOf(AERO, AERO_FACTORY, FOUR_HELPER, OPEN_FOUR, FISTGEN_ZAP, FISTGEN_ROUTER, RH, ASCII) + fourManagers.drop(1) + flap.values
 
 internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Long, private val aggregators: AggregatorRoutes? = null) {
     private fun read(contract: String, sig: String, vararg args: String, from: String? = null) =
@@ -121,6 +123,12 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
         if (runCatching { decodedAddress(raw, 0) }.getOrNull() != token) return null
         if (chain == 56L && router == OPEN_FOUR && digest.selector == call("buyByBudget(address,uint256,uint256,uint256,bytes)").take(10))
             return Market(token, "OpenFour", payment, InnerMarket("openfour", router))
+        if (chain == 56L && router == FISTGEN_ZAP && payment == NATIVE &&
+            digest.selector == call("buyWithBNB(address,uint256,address,uint256)").take(10))
+            return Market(token, "FistGen", NATIVE, InnerMarket("fistgen-zap", FISTGEN_ZAP))
+        if (chain == 56L && router == FISTGEN_ROUTER &&
+            digest.selector == call("buy(address,uint256,uint256,address,uint256)").take(10))
+            return Market(token, "FistGen (BNB Zap)", NATIVE, InnerMarket("fistgen-zap", FISTGEN_ZAP))
         if (chain == 4663L && router == RH && payment == NATIVE) {
             for (sig in listOf("buyExactIn(address,uint256)", "buyExactIn(address,uint256,address)"))
                 if (digest.selector == call(sig).take(10)) return Market(token, "RH.fun", payment, InnerMarket("rh", router, signature = sig))
@@ -184,6 +192,10 @@ internal class TradeRoutes(private val rpc: EvmWalletRpc, private val chain: Lon
                     "openfour" -> {
                         require(buy) { "OpenFour 内盘卖出不受支持" }
                         plan(call("buyByBudget(address,uint256,uint256,uint256,bytes)", token, uint(amount), uint(0), uint(0), uint(160), uint(0)))
+                    }
+                    "fistgen-zap" -> {
+                        require(buy) { "FistGen 请切外盘兑换卖出" }
+                        plan(call("buyWithBNB(address,uint256,address,uint256)", token, uint(0), addr(wallet), uint(deadline)))
                     }
                     "catalog" -> {
                         require(buy) { "历史 ABI 推断暂不支持卖出" }

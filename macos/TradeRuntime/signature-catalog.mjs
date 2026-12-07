@@ -54,6 +54,8 @@ const rawEntries = [
   ['Potato/core.js','function swapExactInput(address token,bool buy,uint256 amount,uint256 minimum,uint256 deadline)'],
   ['Flap portal ABI','function swapExactInput((address inputToken,address outputToken,uint256 inputAmount,uint256 minOutputAmount,bytes permitData) params)'],
   ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient)'],
+  ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient,uint256 deadline)'],
+  ['FistGen','function buyWithBNB(address token,uint256 minOut,address recipient,uint256 deadline)'],
   ['generic ABI','function buyExactIn(address token,uint256 amountIn,uint256 minOut,address recipient)'],
   ['generic ABI','function buy(address token,uint256 amountIn,uint256 minOut,address recipient,bytes proof)'],
   ['Relay Depository','function depositNative(address depositor,bytes32 id)'],

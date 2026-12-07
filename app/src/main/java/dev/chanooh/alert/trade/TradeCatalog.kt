@@ -240,7 +240,9 @@ internal class TradeCatalog(json: String) {
             "purchase()",
             "purchase(uint256)",
             "purchase(address,uint256)",
-            "buy(uint256)"
+            "buy(uint256)",
+            "buyWithBNB(address,uint256,address,uint256)",
+            "buy(address,uint256,uint256,address,uint256)"
         )
     }
 }
