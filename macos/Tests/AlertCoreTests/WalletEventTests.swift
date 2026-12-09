@@ -29,6 +29,16 @@ final class WalletEventTests: XCTestCase {
         XCTAssertEqual(digest.inLeg?.displayText, "1.23 BNB")
         XCTAssertEqual(digest.groups, ["known"])
         XCTAssertEqual(digest.blockHeight, 58)
+        var assistedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wallet)) as? [String: Any])
+        assistedObject["kind"] = "nft-mint-assisted"
+        assistedObject["reason"] = "受监控钱包为其他预留地址执行铸造"
+        let assistedEvent = try JSONDecoder().decode(WalletEvent.self, from: JSONSerialization.data(withJSONObject: assistedObject))
+        let assisted = AlertHistoryItem(id: valid.id, level: valid.level, title: valid.title, message: valid.message,
+                                        createdAt: now, walletEvent: assistedEvent)
+        let assistedDigest = AlertSummaryDigest.parse(assisted)
+        XCTAssertEqual(assistedDigest.actionKind, .mintAssisted)
+        XCTAssertFalse(assistedDigest.isNftMint)
+        XCTAssertTrue(assistedDigest.reasonNote.contains("其他预留地址"))
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: wire) as? [String: Any])
         for tampered in ["bad", 5] as [Any] {
             object["walletEvent"] = tampered

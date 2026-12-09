@@ -396,7 +396,7 @@ private struct AlertRowCard: View {
         case .ido: return Color(red: 0.20, green: 0.62, blue: 0.96)
         case .paidCluster: return .red
         case .batchGas: return Color(red: 0.92, green: 0.48, blue: 0.12)
-        case .mint: return .teal
+        case .mint, .mintAssisted: return .teal
         default: return .secondary
         }
     }

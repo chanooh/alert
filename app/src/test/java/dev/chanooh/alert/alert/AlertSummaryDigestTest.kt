@@ -179,6 +179,21 @@ class AlertSummaryDigestTest {
         assertEquals(listOf("Beta"), batchDigest.groups)
         assertTrue(batchDigest.reasonNote.contains("19 个"))
 
+        val assistedItem = AlertHistoryItem(
+            id = "assisted-1", level = AlertLevel.WARNING, title = "WalletMonitor · 协助其他预留地址铸造 NFT",
+            message = """
+                bsc · nft-mint-assisted · 未最终确认
+                Beta
+                付款钱包 $walletA
+                NFT #8835
+                受监控钱包为其他预留地址执行铸造；预留发起者不一定是最终持有人
+                https://bscscan.com/tx/$hash2
+            """.trimIndent(), createdAt = 7000L, acknowledged = true
+        )
+        val assistedDigest = AlertSummaryDigest.parse(assistedItem)
+        assertEquals(AlertActionBadgeKind.MINT_ASSISTED, assistedDigest.actionKind)
+        assertFalse(assistedDigest.isNftMint)
+
         val clusterItem = AlertHistoryItem(
             id = "cluster-1",
             level = AlertLevel.WARNING,

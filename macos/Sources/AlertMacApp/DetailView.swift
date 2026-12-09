@@ -321,7 +321,7 @@ private struct AlertHeroSummaryCard: View {
         case .paidCluster: return .red
         case .paidContract: return .secondary
         case .batchGas: return Color(red: 0.92, green: 0.48, blue: 0.12)
-        case .mint: return .teal
+        case .mint, .mintAssisted: return .teal
         case .generic: return .accentColor
         }
     }

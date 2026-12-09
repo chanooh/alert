@@ -55,6 +55,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
     case paidContract
     case batchGas
     case mint
+    case mintAssisted
     case generic
 
     public var label: String {
@@ -71,6 +72,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .paidContract: return "付费交互"
         case .batchGas: return "批量分发"
         case .mint: return "铸造 Mint"
+        case .mintAssisted: return "协助铸造"
         case .generic: return "系统通知"
         }
     }
@@ -88,6 +90,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .paidContract: return "doc.text.magnifyingglass"
         case .batchGas: return "fuelpump.fill"
         case .mint: return "wand.and.stars"
+        case .mintAssisted: return "person.2.fill"
         case .generic: return "bell.fill"
         }
     }
@@ -484,6 +487,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "batch-gas-funding", "batch-distribution": return .batchGas
             case "paid-contract": return .paidContract
             case "token-mint", "nft-mint": return .mint
+            case "nft-mint-assisted": return .mintAssisted
             default:
                 if item.title.contains("跨链") { return .bridge }
                 if item.title.contains("IDO") || item.title.contains("认购") { return .ido }
@@ -748,6 +752,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         case "batch-gas-funding", "batch-distribution": kind = .batchGas
         case "paid-contract", "relay-deposit": kind = .paidContract
         case "nft-mint", "token-mint": kind = .mint
+        case "nft-mint-assisted": kind = .mintAssisted
         default: kind = .generic
         }
         let token = event.asset == "native" ? "" : (event.asset ?? "")

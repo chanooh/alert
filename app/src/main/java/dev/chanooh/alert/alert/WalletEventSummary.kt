@@ -18,6 +18,7 @@ internal fun walletEventSummary(event: JSONObject): String? {
         "bridge-suspected" -> "疑似跨链"
         "bridge-delivered" -> "跨链已到账"
         "token-mint", "nft-mint" -> "铸造"
+        "nft-mint-assisted" -> "协助铸造"
         "ido-participation" -> "疑似认购"
         else -> event.optString("kind")
     }

@@ -110,7 +110,7 @@ internal fun actionTint(kind: AlertActionBadgeKind, fallback: Color): Color = wh
     AlertActionBadgeKind.PAID_CLUSTER -> Color(0xFFDC2626)
     AlertActionBadgeKind.PAID_CONTRACT -> Color(0xFF64748B)
     AlertActionBadgeKind.BATCH_GAS -> Color(0xFFEA580C)
-    AlertActionBadgeKind.MINT -> Color(0xFF0D9488)
+    AlertActionBadgeKind.MINT, AlertActionBadgeKind.MINT_ASSISTED -> Color(0xFF0D9488)
     AlertActionBadgeKind.GENERIC -> fallback
 }
 

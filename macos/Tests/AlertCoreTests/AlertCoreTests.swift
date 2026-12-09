@@ -352,6 +352,21 @@ final class AlertCoreTests: XCTestCase {
         XCTAssertEqual(batchDigest.groups, ["Beta"])
         XCTAssertTrue(batchDigest.reasonNote.contains("19 个"))
 
+        let assistedItem = AlertHistoryItem(
+            id: "wm-assisted-1", level: .warning, title: "WalletMonitor · 协助其他预留地址铸造 NFT",
+            message: """
+                bsc · nft-mint-assisted · 未最终确认
+                Beta
+                付款钱包 \(wallet)
+                NFT #8835
+                受监控钱包为其他预留地址执行铸造；预留发起者不一定是最终持有人
+                https://bscscan.com/tx/\(tx)
+                """, createdAt: 1_750_000_001_000
+        )
+        let assistedDigest = AlertSummaryDigest.parse(assistedItem)
+        XCTAssertEqual(assistedDigest.actionKind, .mintAssisted)
+        XCTAssertFalse(assistedDigest.isNftMint)
+
         let freeClusterItem = AlertHistoryItem(
             id: "wm-free-1",
             level: .warning,

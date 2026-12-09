@@ -55,6 +55,7 @@ enum class AlertActionBadgeKind(val label: String) {
     PAID_CONTRACT("付费交互"),
     BATCH_GAS("批量分发"),
     MINT("铸造 Mint"),
+    MINT_ASSISTED("协助铸造"),
     GENERIC("系统通知")
 }
 
@@ -347,6 +348,7 @@ data class AlertSummaryDigest(
                 "batch-gas-funding", "batch-distribution" -> AlertActionBadgeKind.BATCH_GAS
                 "paid-contract", "relay-deposit" -> AlertActionBadgeKind.PAID_CONTRACT
                 "token-mint", "nft-mint" -> AlertActionBadgeKind.MINT
+                "nft-mint-assisted" -> AlertActionBadgeKind.MINT_ASSISTED
                 else -> when {
                     item.title.contains("外盘买入") -> AlertActionBadgeKind.OUTER_BUY
                     item.title.contains("外盘卖出") -> AlertActionBadgeKind.OUTER_SELL
