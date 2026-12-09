@@ -69,7 +69,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .ido: return "IDO / 认购"
         case .paidCluster: return "多组信号"
         case .paidContract: return "付费交互"
-        case .batchGas: return "批量发油"
+        case .batchGas: return "批量分发"
         case .mint: return "铸造 Mint"
         case .generic: return "系统通知"
         }
@@ -481,13 +481,13 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "bridge-start", "bridge-delivered", "bridge-suspected": return .bridge
             case "ido-participation": return .ido
             case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": return .paidCluster
-            case "batch-gas-funding": return .batchGas
+            case "batch-gas-funding", "batch-distribution": return .batchGas
             case "paid-contract": return .paidContract
             case "token-mint", "nft-mint": return .mint
             default:
                 if item.title.contains("跨链") { return .bridge }
                 if item.title.contains("IDO") || item.title.contains("认购") { return .ido }
-                if item.title.contains("批量发油") { return .batchGas }
+                if item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("小额原生币分发") { return .batchGas }
                 if item.title.contains("多组钱包") { return .paidCluster }
                 if item.title.contains("付费交互") { return .paidContract }
                 return .generic
@@ -513,7 +513,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
 
         let knownPrefixes = [
             "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
-            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ",
+            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
         ]
@@ -616,7 +616,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 continue
             }
             if line.hasPrefix("资产 ")
-                || line.hasPrefix("消息接收地址 ") || line.hasPrefix("首批接收地址 ") || line.hasPrefix("同类交互 ") {
+                || line.hasPrefix("消息接收地址 ") || line.hasPrefix("首批接收地址 ") || line.hasPrefix("接收地址 ") || line.hasPrefix("参数中每笔 ") || line.hasPrefix("同类交互 ") {
                 continue
             }
             if line.hasPrefix("疑似内盘买入") || line.hasPrefix("执行失败")
@@ -745,7 +745,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
         case "ido-participation": kind = .ido
         case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": kind = .paidCluster
-        case "batch-gas-funding": kind = .batchGas
+        case "batch-gas-funding", "batch-distribution": kind = .batchGas
         case "paid-contract", "relay-deposit": kind = .paidContract
         case "nft-mint", "token-mint": kind = .mint
         default: kind = .generic

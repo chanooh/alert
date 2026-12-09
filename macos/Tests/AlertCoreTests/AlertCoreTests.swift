@@ -335,6 +335,23 @@ final class AlertCoreTests: XCTestCase {
         XCTAssertTrue(gasDigest.protocolLabel.isEmpty)
         XCTAssertTrue(gasDigest.reasonNote.contains("批量分发"))
 
+        let batchItem = AlertHistoryItem(
+            id: "wm-batch-1", level: .warning, title: "WalletMonitor · 疑似合约批量分发",
+            message: """
+                ethereum · batch-distribution · 未最终确认
+                Beta
+                接收地址 19 个
+                参数中每笔 0.003 ETH
+                成功调用批量分发方法，参数包含 19 个接收地址；实际逐笔到账待核实
+                https://etherscan.io/tx/\(tx)
+                """, createdAt: 1_750_000_001_000
+        )
+        let batchDigest = AlertSummaryDigest.parse(batchItem)
+        XCTAssertEqual(batchDigest.actionKind, .batchGas)
+        XCTAssertEqual(batchDigest.actionKind.label, "批量分发")
+        XCTAssertEqual(batchDigest.groups, ["Beta"])
+        XCTAssertTrue(batchDigest.reasonNote.contains("19 个"))
+
         let freeClusterItem = AlertHistoryItem(
             id: "wm-free-1",
             level: .warning,

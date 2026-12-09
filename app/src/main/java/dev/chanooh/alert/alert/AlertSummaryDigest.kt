@@ -53,7 +53,7 @@ enum class AlertActionBadgeKind(val label: String) {
     IDO("IDO / 认购"),
     PAID_CLUSTER("多组信号"),
     PAID_CONTRACT("付费交互"),
-    BATCH_GAS("批量发油"),
+    BATCH_GAS("批量分发"),
     MINT("铸造 Mint"),
     GENERIC("系统通知")
 }
@@ -172,7 +172,7 @@ data class AlertSummaryDigest(
     companion object {
         private val knownPrefixes = listOf(
             "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
-            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ",
+            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
         )
@@ -310,7 +310,7 @@ data class AlertSummaryDigest(
                             reasonNote = directionText
                         }
                     }
-                    line.startsWith("资产 ") || line.startsWith("消息接收地址 ") || line.startsWith("首批接收地址 ") || line.startsWith("同类交互 ") -> Unit
+                    line.startsWith("资产 ") || line.startsWith("消息接收地址 ") || line.startsWith("首批接收地址 ") || line.startsWith("接收地址 ") || line.startsWith("参数中每笔 ") || line.startsWith("同类交互 ") -> Unit
                     line.startsWith("疑似内盘买入") || line.startsWith("执行失败") ||
                         line.contains("未核实") || line.contains("待核实") || line.contains("未确认") ||
                         line.contains("匹配") || line.contains("路由事件") || line.contains("交易带付款") ||
@@ -344,7 +344,7 @@ data class AlertSummaryDigest(
                 "bridge-start", "bridge-delivered", "bridge-suspected" -> AlertActionBadgeKind.BRIDGE
                 "ido-participation" -> AlertActionBadgeKind.IDO
                 "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent" -> AlertActionBadgeKind.PAID_CLUSTER
-                "batch-gas-funding" -> AlertActionBadgeKind.BATCH_GAS
+                "batch-gas-funding", "batch-distribution" -> AlertActionBadgeKind.BATCH_GAS
                 "paid-contract", "relay-deposit" -> AlertActionBadgeKind.PAID_CONTRACT
                 "token-mint", "nft-mint" -> AlertActionBadgeKind.MINT
                 else -> when {
@@ -356,7 +356,7 @@ data class AlertSummaryDigest(
                     item.title.contains("疑似内盘") -> AlertActionBadgeKind.CURVE_CANDIDATE
                     item.title.contains("跨链") -> AlertActionBadgeKind.BRIDGE
                     item.title.contains("IDO") || item.title.contains("认购") -> AlertActionBadgeKind.IDO
-                    item.title.contains("批量发油") -> AlertActionBadgeKind.BATCH_GAS
+                    item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("小额原生币分发") -> AlertActionBadgeKind.BATCH_GAS
                     item.title.contains("多组钱包") -> AlertActionBadgeKind.PAID_CLUSTER
                     item.title.contains("付费交互") -> AlertActionBadgeKind.PAID_CONTRACT
                     isNftMint || item.title.contains("Mint") -> AlertActionBadgeKind.MINT

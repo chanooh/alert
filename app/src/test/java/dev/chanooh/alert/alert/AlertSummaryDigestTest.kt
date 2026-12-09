@@ -163,6 +163,22 @@ class AlertSummaryDigestTest {
         assertTrue(gasDigest.protocolLabel.isEmpty())
         assertTrue(gasDigest.reasonNote.contains("批量分发"))
 
+        val batchItem = AlertHistoryItem(
+            id = "batch-1", level = AlertLevel.WARNING, title = "WalletMonitor · 疑似合约批量分发",
+            message = """
+                ethereum · batch-distribution · 未最终确认
+                Beta
+                接收地址 19 个
+                参数中每笔 0.003 ETH
+                成功调用批量分发方法，参数包含 19 个接收地址；实际逐笔到账待核实
+                https://etherscan.io/tx/$hash2
+            """.trimIndent(), createdAt = 7000L, acknowledged = true
+        )
+        val batchDigest = AlertSummaryDigest.parse(batchItem)
+        assertEquals(AlertActionBadgeKind.BATCH_GAS, batchDigest.actionKind)
+        assertEquals(listOf("Beta"), batchDigest.groups)
+        assertTrue(batchDigest.reasonNote.contains("19 个"))
+
         val clusterItem = AlertHistoryItem(
             id = "cluster-1",
             level = AlertLevel.WARNING,
