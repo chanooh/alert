@@ -33,7 +33,11 @@ internal fun walletEventSummary(event: JSONObject): String? {
         val asset = leg.optString("symbol").ifBlank { leg.optString("asset").let {
             if (it.length > 14) "${it.take(6)}…${it.takeLast(4)}" else it
         } }
-        "$amount $asset"
+        val estimated = direction == "in" && event.optString("confidence") in setOf(
+            "swap-log+token-outflow+unwrap", "v4-swap+token-outflow",
+            "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap"
+        )
+        "${if (estimated) "~" else ""}$amount $asset"
     }
     val out = legs("out").joinToString(" + ")
     val incoming = legs("in").joinToString(" + ")

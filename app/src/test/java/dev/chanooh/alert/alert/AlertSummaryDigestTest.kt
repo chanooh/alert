@@ -194,6 +194,20 @@ class AlertSummaryDigestTest {
         assertEquals(AlertActionBadgeKind.MINT_ASSISTED, assistedDigest.actionKind)
         assertFalse(assistedDigest.isNftMint)
 
+        val estimatedItem = AlertHistoryItem(
+            id = "estimate-1", level = AlertLevel.INFO, title = "WalletMonitor · swap",
+            message = """
+                ethereum · swap · 未最终确认
+                Beta
+                花费 100 USDT
+                估计流入 0.068 ETH
+                https://etherscan.io/tx/$hash2
+            """.trimIndent(), createdAt = 7000L, acknowledged = true
+        )
+        val estimatedDigest = AlertSummaryDigest.parse(estimatedItem)
+        assertTrue(estimatedDigest.inLeg?.isEstimated == true)
+        assertEquals(listOf("Beta"), estimatedDigest.groups)
+
         val clusterItem = AlertHistoryItem(
             id = "cluster-1",
             level = AlertLevel.WARNING,

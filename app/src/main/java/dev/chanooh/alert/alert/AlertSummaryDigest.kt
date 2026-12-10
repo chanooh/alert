@@ -172,7 +172,7 @@ data class AlertSummaryDigest(
 
     companion object {
         private val knownPrefixes = listOf(
-            "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "方向 ", "花费 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
             "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
@@ -292,6 +292,9 @@ data class AlertSummaryDigest(
                     }
                     line.startsWith("实收 ") -> {
                         if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("实收 "))
+                    }
+                    line.startsWith("估计流入 ") -> {
+                        if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("估计流入 "))?.copy(isEstimated = true)
                     }
                     line.startsWith("代币净流出 ") -> {
                         val parts = line.removePrefix("代币净流出 ").split(" · ")

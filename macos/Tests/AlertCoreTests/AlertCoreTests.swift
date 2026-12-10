@@ -367,6 +367,20 @@ final class AlertCoreTests: XCTestCase {
         XCTAssertEqual(assistedDigest.actionKind, .mintAssisted)
         XCTAssertFalse(assistedDigest.isNftMint)
 
+        let estimatedItem = AlertHistoryItem(
+            id: "wm-estimate-1", level: .info, title: "WalletMonitor · swap",
+            message: """
+                ethereum · swap · 未最终确认
+                Beta
+                花费 100 USDT
+                估计流入 0.068 ETH
+                https://etherscan.io/tx/\(tx)
+                """, createdAt: 1_750_000_001_000
+        )
+        let estimatedDigest = AlertSummaryDigest.parse(estimatedItem)
+        XCTAssertEqual(estimatedDigest.inLeg?.isEstimated, true)
+        XCTAssertEqual(estimatedDigest.groups, ["Beta"])
+
         let freeClusterItem = AlertHistoryItem(
             id: "wm-free-1",
             level: .warning,

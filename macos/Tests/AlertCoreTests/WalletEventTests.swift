@@ -39,6 +39,12 @@ final class WalletEventTests: XCTestCase {
         XCTAssertEqual(assistedDigest.actionKind, .mintAssisted)
         XCTAssertFalse(assistedDigest.isNftMint)
         XCTAssertTrue(assistedDigest.reasonNote.contains("其他预留地址"))
+        assistedObject["kind"] = "swap"
+        assistedObject["confidence"] = "okx-v3-receiver+swap+token-flow+unwrap"
+        let estimatedEvent = try JSONDecoder().decode(WalletEvent.self, from: JSONSerialization.data(withJSONObject: assistedObject))
+        let estimated = AlertHistoryItem(id: valid.id, level: valid.level, title: valid.title, message: valid.message,
+                                         createdAt: now, walletEvent: estimatedEvent)
+        XCTAssertEqual(AlertSummaryDigest.parse(estimated).inLeg?.isEstimated, true)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: wire) as? [String: Any])
         for tampered in ["bad", 5] as [Any] {
             object["walletEvent"] = tampered

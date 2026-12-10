@@ -516,7 +516,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var directExplorerUrl = ""
 
         let knownPrefixes = [
-            "方向 ", "花费 ", "实收 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "方向 ", "花费 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
             "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
@@ -595,6 +595,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             if line.hasPrefix("实收 ") {
                 if parsedReceivedLeg == nil {
                     parsedReceivedLeg = parseAmountSymbol(String(line.dropFirst("实收 ".count)))
+                }
+                continue
+            }
+            if line.hasPrefix("估计流入 ") {
+                if parsedReceivedLeg == nil, let leg = parseAmountSymbol(String(line.dropFirst("估计流入 ".count))) {
+                    parsedReceivedLeg = AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress, isEstimated: true)
                 }
                 continue
             }
@@ -761,6 +767,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             return legs.first { $0.asset == token } ?? legs.first
         }
         let outgoing = primary("out"), incoming = primary("in")
+        let estimatedIncoming = ["swap-log+token-outflow+unwrap", "v4-swap+token-outflow", "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap"].contains(event.confidence ?? "")
+        let incomingLeg: AlertFlowLeg? = incoming.map { flow in
+            let leg = flow.display
+            return AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress,
+                                isEstimated: estimatedIncoming, rawAmount: leg.rawAmount)
+        }
         let explorer = chain?.explorerTxPrefix ?? ""
         return AlertSummaryDigest(
             isWalletMonitorAlert: true, actionKind: kind, isNftMint: event.kind == "nft-mint",
@@ -769,7 +781,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             methodSelector: event.selector ?? "", methodSignature: "", methodArgsSummary: "", tokenAddress: token,
             tokenSymbol: event.flows.first { $0.asset == token }?.symbol ?? knownQuoteSymbol(token, chainId: id) ?? "",
             tokenName: "", txHash: event.txId, txExplorerUrl: explorer.isEmpty ? "" : explorer + event.txId,
-            destinationChain: event.destination ?? "", outLeg: outgoing?.display, inLeg: incoming?.display,
+            destinationChain: event.destination ?? "", outLeg: outgoing?.display, inLeg: incomingLeg,
             walletTokenBalance: nil, myTokenBalance: nil, reasonNote: event.reason ?? "",
             hasRawAtomicUnits: [outgoing, incoming].compactMap { $0 }.contains { $0.decimals == nil },
             blockHeight: event.blockHeight, blockHash: event.blockHash
