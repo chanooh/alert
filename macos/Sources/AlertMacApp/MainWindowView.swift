@@ -265,6 +265,41 @@ private struct InboxSidebarView: View {
                     }
                 }
                 .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(InboxCategoryFilter.allCases) { category in
+                        let active = appState.selectedCategoryFilter == category
+                        let isCustomActive = active && category != .all
+                        Button {
+                            appState.selectedCategoryFilter = (active && category != .all) ? .all : category
+                        } label: {
+                            HStack(spacing: 4) {
+                                if category == .hideOuter {
+                                    Image(systemName: active ? "eye.slash.fill" : "eye.slash")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(category.label)
+                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                            }
+                            .foregroundStyle(isCustomActive ? Color.orange : (active ? Color.accentColor : Color.secondary))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                isCustomActive ? Color.orange.opacity(0.16) : (active ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor)),
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(isCustomActive ? Color.orange.opacity(0.6) : (active ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08)), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
                 .padding(.bottom, 8)
             }
 
@@ -321,6 +356,7 @@ private struct InboxSidebarView: View {
                     if !appState.history.isEmpty {
                         Button("重置筛选") {
                             appState.selectedFilter = .all
+                            appState.selectedCategoryFilter = .all
                             appState.searchQuery = ""
                         }
                         .buttonStyle(.bordered)

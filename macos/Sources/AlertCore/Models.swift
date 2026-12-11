@@ -156,6 +156,50 @@ public enum InboxFilter: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum InboxCategoryFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case hideOuter
+    case hideSells
+    case innerAndMint
+    case bridgeAndBatch
+    case outerOnly
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .all: return "全部类型"
+        case .hideOuter: return "隐藏外盘"
+        case .hideSells: return "隐藏卖出"
+        case .innerAndMint: return "内盘 / 打新"
+        case .bridgeAndBatch: return "跨链 / 分发"
+        case .outerOnly: return "仅看外盘"
+        }
+    }
+
+    public func matches(_ kind: AlertActionBadgeKind) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .hideOuter:
+            return kind != .outerBuy && kind != .outerSell && kind != .outerSwap
+        case .hideSells:
+            return kind != .outerSell && kind != .innerSell
+        case .innerAndMint:
+            switch kind {
+            case .launchBuy, .innerBuy, .curveCandidate, .mint, .mintAssisted, .ido, .paidCluster:
+                return true
+            default:
+                return false
+            }
+        case .bridgeAndBatch:
+            return kind == .bridge || kind == .batchGas
+        case .outerOnly:
+            return kind == .outerBuy || kind == .outerSell || kind == .outerSwap
+        }
+    }
+}
+
 public enum CleanupPreset: String, CaseIterable, Identifiable, Sendable {
     case infoOnly
     case infoAndWarning

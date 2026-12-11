@@ -237,6 +237,7 @@ public enum AlertTextParser {
     public static func filterHistory(
         _ items: [AlertHistoryItem],
         filter: InboxFilter,
+        category: InboxCategoryFilter = .all,
         query: String
     ) -> [AlertHistoryItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,6 +252,10 @@ public enum AlertTextParser {
             case .info: matchesFilter = item.level == .info
             }
             guard matchesFilter else { return false }
+            if category != .all {
+                let kind = AlertSummaryDigest.parse(item).actionKind
+                guard category.matches(kind) else { return false }
+            }
             guard !trimmed.isEmpty else { return true }
             return item.title.localizedCaseInsensitiveContains(trimmed)
                 || item.message.localizedCaseInsensitiveContains(trimmed)

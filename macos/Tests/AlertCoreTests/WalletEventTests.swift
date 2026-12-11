@@ -58,4 +58,37 @@ final class WalletEventTests: XCTestCase {
         object["message"] = "modified"
         XCTAssertNil(verify(try JSONSerialization.data(withJSONObject: object)))
     }
+
+    func testInboxCategoryFilterHidesOuterAndMatchesInnerMint() {
+        let now: Int64 = 1_710_000_000_000
+        let outerBuy = AlertHistoryItem(
+            id: "1", level: .info, title: "WalletMonitor · swap",
+            message: "base · swap · tentative\n方向 买入\n花费 0.02 ETH",
+            createdAt: now,
+            trade: AlertTradeContext(version: 1, chainId: 8453, txHash: "0x" + String(repeating: "1", count: 64), wallet: "0x" + String(repeating: "2", count: 40), token: "0x" + String(repeating: "3", count: 40), target: "", kind: "swap-buy")
+        )
+        let outerSell = AlertHistoryItem(
+            id: "2", level: .info, title: "WalletMonitor · swap",
+            message: "base · swap · tentative\n方向 卖出\n实收 0.05 ETH",
+            createdAt: now,
+            trade: AlertTradeContext(version: 1, chainId: 8453, txHash: "0x" + String(repeating: "4", count: 64), wallet: "0x" + String(repeating: "2", count: 40), token: "0x" + String(repeating: "3", count: 40), target: "", kind: "swap-sell")
+        )
+        let curveBuy = AlertHistoryItem(
+            id: "3", level: .warning, title: "WalletMonitor · curve-buy",
+            message: "bsc · curve-buy · tentative\n花费 0.1 BNB",
+            createdAt: now,
+            trade: AlertTradeContext(version: 1, chainId: 56, txHash: "0x" + String(repeating: "5", count: 64), wallet: "0x" + String(repeating: "2", count: 40), token: "0x" + String(repeating: "6", count: 40), target: "", kind: "curve-buy")
+        )
+        let batch = AlertHistoryItem(
+            id: "4", level: .warning, title: "WalletMonitor · 疑似合约批量分发",
+            message: "ethereum · batch-distribution · tentative",
+            createdAt: now
+        )
+        let items = [outerBuy, outerSell, curveBuy, batch]
+        XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .hideOuter, query: "").map(\.id), ["3", "4"])
+        XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .hideSells, query: "").map(\.id), ["1", "3", "4"])
+        XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .innerAndMint, query: "").map(\.id), ["3"])
+        XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .bridgeAndBatch, query: "").map(\.id), ["4"])
+        XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .outerOnly, query: "").map(\.id), ["1", "2"])
+    }
 }

@@ -35,6 +35,38 @@ enum class InboxFilter {
     INFO
 }
 
+enum class InboxCategoryFilter(val label: String) {
+    ALL("全部类型"),
+    HIDE_OUTER("隐藏外盘"),
+    HIDE_SELLS("隐藏卖出"),
+    INNER_AND_MINT("内盘 / 打新"),
+    BRIDGE_AND_BATCH("跨链 / 分发"),
+    OUTER_ONLY("仅看外盘");
+
+    fun matches(kind: AlertActionBadgeKind): Boolean = when (this) {
+        ALL -> true
+        HIDE_OUTER -> kind != AlertActionBadgeKind.OUTER_BUY &&
+            kind != AlertActionBadgeKind.OUTER_SELL &&
+            kind != AlertActionBadgeKind.OUTER_SWAP
+        HIDE_SELLS -> kind != AlertActionBadgeKind.OUTER_SELL &&
+            kind != AlertActionBadgeKind.INNER_SELL
+        INNER_AND_MINT -> kind in setOf(
+            AlertActionBadgeKind.LAUNCH_BUY,
+            AlertActionBadgeKind.INNER_BUY,
+            AlertActionBadgeKind.CURVE_CANDIDATE,
+            AlertActionBadgeKind.MINT,
+            AlertActionBadgeKind.MINT_ASSISTED,
+            AlertActionBadgeKind.IDO,
+            AlertActionBadgeKind.PAID_CLUSTER
+        )
+        BRIDGE_AND_BATCH -> kind == AlertActionBadgeKind.BRIDGE ||
+            kind == AlertActionBadgeKind.BATCH_GAS
+        OUTER_ONLY -> kind == AlertActionBadgeKind.OUTER_BUY ||
+            kind == AlertActionBadgeKind.OUTER_SELL ||
+            kind == AlertActionBadgeKind.OUTER_SWAP
+    }
+}
+
 enum class CleanupPreset(val title: String, val description: String) {
     INFO_ONLY("清空 Info 通知", "移除所有普通信息类通知"),
     INFO_AND_WARNING("清空 Info 与 Warning", "保留 Urgent 与 Critical 重要告警"),
@@ -155,7 +187,8 @@ object AlertTextParser {
     fun filterHistory(
         items: List<AlertHistoryItem>,
         filter: InboxFilter,
-        query: String
+        query: String,
+        category: InboxCategoryFilter = InboxCategoryFilter.ALL
     ): List<AlertHistoryItem> {
         val trimmed = query.trim()
         return items.filter { item ->
@@ -168,6 +201,10 @@ object AlertTextParser {
                 InboxFilter.INFO -> item.level == AlertLevel.INFO
             }
             if (!matchesFilter) return@filter false
+            if (category != InboxCategoryFilter.ALL) {
+                val kind = AlertSummaryDigest.parse(item).actionKind
+                if (!category.matches(kind)) return@filter false
+            }
             if (trimmed.isEmpty()) return@filter true
             item.title.contains(trimmed, ignoreCase = true) ||
                 item.message.contains(trimmed, ignoreCase = true)

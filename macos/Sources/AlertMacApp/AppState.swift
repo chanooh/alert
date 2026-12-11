@@ -80,6 +80,12 @@ final class AppState: ObservableObject {
     private var walletRefreshAttempt: Date?
     private var queuedPortfolioSync = false
     @Published var selectedFilter: InboxFilter = .all { didSet { invalidateInboxViews() } }
+    @Published var selectedCategoryFilter: InboxCategoryFilter = InboxCategoryFilter(rawValue: UserDefaults.standard.string(forKey: "alert.inboxCategoryFilter") ?? "") ?? .all {
+        didSet {
+            UserDefaults.standard.set(selectedCategoryFilter.rawValue, forKey: "alert.inboxCategoryFilter")
+            invalidateInboxViews()
+        }
+    }
     @Published var searchQuery: String = "" { didSet { invalidateInboxViews() } }
     @Published var selectedAlertId: String?
     @Published var selectionMode: Bool = false
@@ -202,7 +208,7 @@ final class AppState: ObservableObject {
 
     var filteredHistory: [AlertHistoryItem] {
         if let filteredInboxCache { return filteredInboxCache }
-        let result = AlertTextParser.filterHistory(history, filter: selectedFilter, query: searchQuery)
+        let result = AlertTextParser.filterHistory(history, filter: selectedFilter, category: selectedCategoryFilter, query: searchQuery)
         filteredInboxCache = result
         return result
     }

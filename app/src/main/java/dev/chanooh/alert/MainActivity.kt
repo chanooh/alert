@@ -68,6 +68,7 @@ import dev.chanooh.alert.alert.AlertHistoryItem
 import dev.chanooh.alert.alert.AlertHistoryStore
 import dev.chanooh.alert.alert.AlertSummaryDigest
 import dev.chanooh.alert.alert.AlertTextParser
+import dev.chanooh.alert.alert.InboxCategoryFilter
 import dev.chanooh.alert.alert.InboxFilter
 import dev.chanooh.alert.alert.matchesCleanupPreset
 import dev.chanooh.alert.network.AckWorker
@@ -151,6 +152,7 @@ private fun AlertHome(
     var tradeSeed by remember { mutableStateOf<TradeInput?>(null) }
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var selectedFilter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
+    var selectedCategoryFilter by rememberSaveable { mutableStateOf(InboxCategoryFilter.ALL) }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectionMode by remember { mutableStateOf(false) }
@@ -182,8 +184,8 @@ private fun AlertHome(
         }
     }
 
-    val filteredHistory = remember(history, selectedFilter, searchQuery) {
-        AlertTextParser.filterHistory(history, selectedFilter, searchQuery)
+    val filteredHistory = remember(history, selectedFilter, selectedCategoryFilter, searchQuery) {
+        AlertTextParser.filterHistory(history, selectedFilter, searchQuery, selectedCategoryFilter)
     }
     val foldedEntries = remember(filteredHistory) {
         AlertSummaryDigest.foldInboxItems(filteredHistory)
@@ -383,6 +385,8 @@ private fun AlertHome(
                     foldedEntries = foldedEntries,
                     selectedFilter = selectedFilter,
                     onSelectFilter = { selectedFilter = it },
+                    selectedCategoryFilter = selectedCategoryFilter,
+                    onSelectCategoryFilter = { selectedCategoryFilter = it },
                     searchVisible = searchVisible,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },

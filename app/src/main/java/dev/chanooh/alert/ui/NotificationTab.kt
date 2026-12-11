@@ -92,6 +92,7 @@ import dev.chanooh.alert.alert.AlertTextParser
 import dev.chanooh.alert.alert.CleanupPreset
 import dev.chanooh.alert.alert.ExtractedEntity
 import dev.chanooh.alert.alert.ExtractedEntityKind
+import dev.chanooh.alert.alert.InboxCategoryFilter
 import dev.chanooh.alert.alert.InboxDisplayEntry
 import dev.chanooh.alert.alert.InboxFilter
 import dev.chanooh.alert.alert.matchesCleanupPreset
@@ -121,6 +122,8 @@ fun NotificationTab(
     foldedEntries: List<InboxDisplayEntry>,
     selectedFilter: InboxFilter,
     onSelectFilter: (InboxFilter) -> Unit,
+    selectedCategoryFilter: InboxCategoryFilter = InboxCategoryFilter.ALL,
+    onSelectCategoryFilter: (InboxCategoryFilter) -> Unit = {},
     searchVisible: Boolean,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
@@ -224,10 +227,40 @@ fun NotificationTab(
             }
         }
 
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(InboxCategoryFilter.entries) { category ->
+                val selected = selectedCategoryFilter == category
+                val customActive = selected && category != InboxCategoryFilter.ALL
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        onSelectCategoryFilter(
+                            if (selected && category != InboxCategoryFilter.ALL) InboxCategoryFilter.ALL else category
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = category.label,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = if (customActive) Color(0x33EA580C) else MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = if (customActive) Color(0xFFEA580C) else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+            }
+        }
+
         if (foldedEntries.isEmpty()) {
             EmptyInboxState(
                 hasAnyHistory = history.isNotEmpty(),
-                hasFilterOrSearch = selectedFilter != InboxFilter.ALL || searchQuery.isNotBlank(),
+                hasFilterOrSearch = selectedFilter != InboxFilter.ALL || selectedCategoryFilter != InboxCategoryFilter.ALL || searchQuery.isNotBlank(),
                 onResetFilter = {
                     onSelectFilter(InboxFilter.ALL)
                     onSearchQueryChange("")
