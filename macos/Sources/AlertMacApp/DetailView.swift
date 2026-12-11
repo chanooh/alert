@@ -312,7 +312,7 @@ private struct AlertHeroSummaryCard: View {
     private var actionTint: Color {
         switch digest.actionKind {
         case .outerBuy: return Color(red: 0.14, green: 0.72, blue: 0.40)
-        case .outerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
+        case .outerSell, .innerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
         case .outerSwap: return Color(red: 0.22, green: 0.58, blue: 0.96)
         case .launchBuy, .innerBuy: return Color(red: 0.96, green: 0.56, blue: 0.14)
         case .curveCandidate: return .orange

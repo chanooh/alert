@@ -47,13 +47,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate, @un
     func post(item: AlertHistoryItem, playSound: Bool) {
         if isAppBundle {
             let content = UNMutableNotificationContent()
-            content.title = "[\(item.level.shortLabel)] \(item.title)"
             if item.walletEvent != nil {
                 let digest = AlertSummaryDigest.parse(item)
+                let titleLabel = digest.actionKind == .generic ? item.title : digest.actionKind.label
+                content.title = "[\(item.level.shortLabel)] \(titleLabel)"
                 let flow = [digest.outLeg?.displayText, digest.inLeg?.displayText].compactMap { $0 }.joined(separator: " → ")
                 content.body = String(([digest.chainDisplayName, digest.protocolLabel, digest.groups.joined(separator: " / "), flow, digest.reasonNote]
                     .filter { !$0.isEmpty }.joined(separator: "\n")).prefix(260))
             } else {
+                content.title = "[\(item.level.shortLabel)] \(item.title)"
                 content.body = String(item.message.prefix(260))
             }
             if playSound && item.level != .info {

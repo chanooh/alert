@@ -101,7 +101,7 @@ import dev.chanooh.alert.ui.theme.LocalAlertColors
 
 internal fun actionTint(kind: AlertActionBadgeKind, fallback: Color): Color = when (kind) {
     AlertActionBadgeKind.OUTER_BUY -> Color(0xFF16A34A)
-    AlertActionBadgeKind.OUTER_SELL -> Color(0xFFDC2626)
+    AlertActionBadgeKind.OUTER_SELL, AlertActionBadgeKind.INNER_SELL -> Color(0xFFDC2626)
     AlertActionBadgeKind.OUTER_SWAP -> Color(0xFF2563EB)
     AlertActionBadgeKind.LAUNCH_BUY, AlertActionBadgeKind.INNER_BUY -> Color(0xFFEA580C)
     AlertActionBadgeKind.CURVE_CANDIDATE -> Color(0xFFD97706)

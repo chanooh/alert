@@ -12,12 +12,15 @@ public struct WalletEvent: Codable, Equatable, Hashable, Sendable {
             let address = asset == "native" ? "" : asset
             let label = symbol ?? (address.isEmpty ? "" : AlertTextParser.abbreviate(address, head: 6, tail: 4))
             guard let decimals, (0...255).contains(decimals), atoms.utf8.allSatisfy({ (48...57).contains($0) }) else {
-                return .init(amountText: atoms, symbol: label.isEmpty ? "原子单位" : "\(label) 原子单位", assetAddress: address)
+                if !label.isEmpty {
+                    return .init(amountText: "", symbol: label, assetAddress: address, rawAmount: atoms)
+                }
+                return .init(amountText: atoms, symbol: "原子单位", assetAddress: address, rawAmount: atoms)
             }
             let digits = String(repeating: "0", count: max(0, decimals + 1 - atoms.count)) + atoms
             let p = digits.index(digits.endIndex, offsetBy: -decimals)
             let value = decimals == 0 ? digits : "\(digits[..<p]).\(digits[p...])"
-            return .init(amountText: AlertAmountFormatter.compactDecimal(value), symbol: label, assetAddress: address)
+            return .init(amountText: AlertAmountFormatter.compactDecimal(value), symbol: label, assetAddress: address, rawAmount: atoms)
         }
     }
 

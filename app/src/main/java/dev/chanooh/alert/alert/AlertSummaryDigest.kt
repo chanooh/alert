@@ -48,6 +48,7 @@ enum class AlertActionBadgeKind(val label: String) {
     OUTER_SWAP("外盘兑换"),
     LAUNCH_BUY("首币买入"),
     INNER_BUY("内盘买入"),
+    INNER_SELL("内盘卖出"),
     CURVE_CANDIDATE("疑似内盘"),
     BRIDGE("疑似跨链"),
     IDO("IDO / 认购"),
@@ -172,7 +173,7 @@ data class AlertSummaryDigest(
 
     companion object {
         private val knownPrefixes = listOf(
-            "方向 ", "花费 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "方向 ", "花费 ", "估计流出 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
             "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
@@ -290,6 +291,9 @@ data class AlertSummaryDigest(
                     line.startsWith("花费 ") -> {
                         if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("花费 "))
                     }
+                    line.startsWith("估计流出 ") -> {
+                        if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("估计流出 "))?.copy(isEstimated = true)
+                    }
                     line.startsWith("实收 ") -> {
                         if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("实收 "))
                     }
@@ -344,13 +348,14 @@ data class AlertSummaryDigest(
                 }
                 "launch-buy" -> AlertActionBadgeKind.LAUNCH_BUY
                 "curve-buy" -> AlertActionBadgeKind.INNER_BUY
-                "curve-candidate" -> AlertActionBadgeKind.CURVE_CANDIDATE
+                "curve-sell" -> AlertActionBadgeKind.INNER_SELL
+                "curve-candidate", "internal-buy-candidate" -> AlertActionBadgeKind.CURVE_CANDIDATE
                 "bridge-start", "bridge-delivered", "bridge-suspected" -> AlertActionBadgeKind.BRIDGE
                 "ido-participation" -> AlertActionBadgeKind.IDO
                 "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent" -> AlertActionBadgeKind.PAID_CLUSTER
-                "batch-gas-funding", "batch-distribution" -> AlertActionBadgeKind.BATCH_GAS
-                "paid-contract", "relay-deposit" -> AlertActionBadgeKind.PAID_CONTRACT
-                "token-mint", "nft-mint" -> AlertActionBadgeKind.MINT
+                "batch-gas-funding", "batch-distribution", "batch-transfer" -> AlertActionBadgeKind.BATCH_GAS
+                "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing" -> AlertActionBadgeKind.PAID_CONTRACT
+                "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request" -> AlertActionBadgeKind.MINT
                 "nft-mint-assisted" -> AlertActionBadgeKind.MINT_ASSISTED
                 else -> when {
                     item.title.contains("外盘买入") -> AlertActionBadgeKind.OUTER_BUY
@@ -358,10 +363,11 @@ data class AlertSummaryDigest(
                     item.title.contains("外盘兑换") -> AlertActionBadgeKind.OUTER_SWAP
                     item.title.contains("首币买入") -> AlertActionBadgeKind.LAUNCH_BUY
                     item.title.contains("内盘买入") -> AlertActionBadgeKind.INNER_BUY
+                    item.title.contains("内盘卖出") -> AlertActionBadgeKind.INNER_SELL
                     item.title.contains("疑似内盘") -> AlertActionBadgeKind.CURVE_CANDIDATE
                     item.title.contains("跨链") -> AlertActionBadgeKind.BRIDGE
                     item.title.contains("IDO") || item.title.contains("认购") -> AlertActionBadgeKind.IDO
-                    item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("小额原生币分发") -> AlertActionBadgeKind.BATCH_GAS
+                    item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("批量代币转移") || item.title.contains("小额原生币分发") -> AlertActionBadgeKind.BATCH_GAS
                     item.title.contains("多组钱包") -> AlertActionBadgeKind.PAID_CLUSTER
                     item.title.contains("付费交互") -> AlertActionBadgeKind.PAID_CONTRACT
                     isNftMint || item.title.contains("Mint") -> AlertActionBadgeKind.MINT
@@ -399,7 +405,7 @@ data class AlertSummaryDigest(
                     if (outLeg == null) outLeg = AlertFlowLeg("", nativeSentSymbol)
                     if (inLeg == null && tokenAddress.isNotEmpty()) inLeg = AlertFlowLeg("", tokenShort, tokenAddress)
                 }
-                AlertActionBadgeKind.OUTER_SELL -> {
+                AlertActionBadgeKind.OUTER_SELL, AlertActionBadgeKind.INNER_SELL -> {
                     if (outLeg == null && tokenAddress.isNotEmpty()) outLeg = AlertFlowLeg("", tokenShort, tokenAddress)
                     if (inLeg == null) inLeg = AlertFlowLeg("", nativeSentSymbol)
                 }

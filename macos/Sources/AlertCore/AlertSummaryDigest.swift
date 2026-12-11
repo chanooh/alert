@@ -48,6 +48,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
     case outerSwap
     case launchBuy
     case innerBuy
+    case innerSell
     case curveCandidate
     case bridge
     case ido
@@ -65,6 +66,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
         case .outerSwap: return "外盘兑换"
         case .launchBuy: return "首币买入"
         case .innerBuy: return "内盘买入"
+        case .innerSell: return "内盘卖出"
         case .curveCandidate: return "疑似内盘"
         case .bridge: return "疑似跨链"
         case .ido: return "IDO / 认购"
@@ -80,7 +82,7 @@ public enum AlertActionBadgeKind: String, Equatable, Sendable {
     public var systemImage: String {
         switch self {
         case .outerBuy: return "arrow.up.right.circle.fill"
-        case .outerSell: return "arrow.down.right.circle.fill"
+        case .outerSell, .innerSell: return "arrow.down.right.circle.fill"
         case .outerSwap: return "arrow.triangle.2.circlepath.circle.fill"
         case .launchBuy, .innerBuy: return "flame.fill"
         case .curveCandidate: return "sparkle.magnifyingglass"
@@ -480,18 +482,20 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "swap": return .outerSwap
             case "launch-buy": return .launchBuy
             case "curve-buy": return .innerBuy
-            case "curve-candidate": return .curveCandidate
+            case "curve-sell": return .innerSell
+            case "curve-candidate", "internal-buy-candidate": return .curveCandidate
             case "bridge-start", "bridge-delivered", "bridge-suspected": return .bridge
             case "ido-participation": return .ido
             case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": return .paidCluster
-            case "batch-gas-funding", "batch-distribution": return .batchGas
-            case "paid-contract": return .paidContract
-            case "token-mint", "nft-mint": return .mint
+            case "batch-gas-funding", "batch-distribution", "batch-transfer": return .batchGas
+            case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing": return .paidContract
+            case "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request": return .mint
             case "nft-mint-assisted": return .mintAssisted
             default:
+                if item.title.contains("内盘卖出") { return .innerSell }
                 if item.title.contains("跨链") { return .bridge }
                 if item.title.contains("IDO") || item.title.contains("认购") { return .ido }
-                if item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("小额原生币分发") { return .batchGas }
+                if item.title.contains("批量发油") || item.title.contains("批量分发") || item.title.contains("批量代币转移") || item.title.contains("小额原生币分发") { return .batchGas }
                 if item.title.contains("多组钱包") { return .paidCluster }
                 if item.title.contains("付费交互") { return .paidContract }
                 return .generic
@@ -516,7 +520,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var directExplorerUrl = ""
 
         let knownPrefixes = [
-            "方向 ", "花费 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "方向 ", "花费 ", "估计流出 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
             "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
             "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
@@ -589,6 +593,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             if line.hasPrefix("花费 ") {
                 if parsedSpentLeg == nil {
                     parsedSpentLeg = parseAmountSymbol(String(line.dropFirst("花费 ".count)))
+                }
+                continue
+            }
+            if line.hasPrefix("估计流出 ") {
+                if parsedSpentLeg == nil, let leg = parseAmountSymbol(String(line.dropFirst("估计流出 ".count))) {
+                    parsedSpentLeg = AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress, isEstimated: true)
                 }
                 continue
             }
@@ -750,14 +760,15 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         switch event.kind {
         case "swap": kind = event.direction == "buy" ? .outerBuy : event.direction == "sell" ? .outerSell : .outerSwap
         case "curve-buy": kind = .innerBuy
+        case "curve-sell": kind = .innerSell
         case "launch-buy": kind = .launchBuy
-        case "curve-candidate": kind = .curveCandidate
+        case "curve-candidate", "internal-buy-candidate": kind = .curveCandidate
         case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
         case "ido-participation": kind = .ido
         case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": kind = .paidCluster
-        case "batch-gas-funding", "batch-distribution": kind = .batchGas
-        case "paid-contract", "relay-deposit": kind = .paidContract
-        case "nft-mint", "token-mint": kind = .mint
+        case "batch-gas-funding", "batch-distribution", "batch-transfer": kind = .batchGas
+        case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing": kind = .paidContract
+        case "nft-mint", "token-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request": kind = .mint
         case "nft-mint-assisted": kind = .mintAssisted
         default: kind = .generic
         }
@@ -767,7 +778,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             return legs.first { $0.asset == token } ?? legs.first
         }
         let outgoing = primary("out"), incoming = primary("in")
-        let estimatedIncoming = ["swap-log+token-outflow+unwrap", "v4-swap+token-outflow", "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap"].contains(event.confidence ?? "")
+        let estimatedIncoming = incoming?.asset == "native" && [
+            "swap-log+token-outflow+unwrap", "v4-swap+token-outflow",
+            "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap",
+            "router-swap+wallet-flow+unwrap", "router-swap+wallet-flow+wrapped-burn",
+            "lifi-swap+wallet-flow+native-estimated"
+        ].contains(event.confidence ?? "")
         let incomingLeg: AlertFlowLeg? = incoming.map { flow in
             let leg = flow.display
             return AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress,

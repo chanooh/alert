@@ -7,10 +7,13 @@ final class WalletEventTests: XCTestCase {
         let amount = WalletEvent.Flow(direction: "out", asset: "native", atoms: "3498291234567891", symbol: "BNB", decimals: 18)
         let large = WalletEvent.Flow(direction: "in", asset: "native", atoms: "12829500123456789", symbol: "TKN", decimals: 9)
         let unknown = WalletEvent.Flow(direction: "in", asset: "native", atoms: "9007199254740993", symbol: nil, decimals: nil)
+        let unknownToken = WalletEvent.Flow(direction: "out", asset: "0x3bcb111122223333444455556666777788883a40", atoms: "26955867627646126914783608", symbol: nil, decimals: nil)
         XCTAssertEqual(amount.display.displayText, "0.0035 BNB")
         XCTAssertEqual(amount.atoms, "3498291234567891")
         XCTAssertEqual(large.display.displayText, "12.83M TKN")
         XCTAssertEqual(unknown.display.displayText, "9007199254740993 原子单位")
+        XCTAssertEqual(unknownToken.display.displayText, "0x3bcb…3a40")
+        XCTAssertEqual(unknownToken.display.rawAmount, "26955867627646126914783608")
     }
 
     func testServerFixtureAndTamperedExtension() throws {

@@ -389,7 +389,7 @@ private struct AlertRowCard: View {
     private var actionBadgeColor: Color {
         switch digest.actionKind {
         case .outerBuy: return Color(red: 0.14, green: 0.72, blue: 0.40)
-        case .outerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
+        case .outerSell, .innerSell: return Color(red: 0.92, green: 0.36, blue: 0.24)
         case .outerSwap: return Color(red: 0.22, green: 0.58, blue: 0.96)
         case .launchBuy, .innerBuy, .curveCandidate: return .orange
         case .bridge: return .purple

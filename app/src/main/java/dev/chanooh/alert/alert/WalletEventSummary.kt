@@ -13,12 +13,17 @@ internal fun walletEventSummary(event: JSONObject): String? {
             else -> "外盘兑换"
         }
         "curve-buy", "launch-buy" -> "内盘买入"
-        "curve-candidate" -> "疑似内盘买入"
+        "curve-sell" -> "内盘卖出"
+        "curve-candidate", "internal-buy-candidate" -> "疑似内盘买入"
         "bridge-start" -> "发起跨链"
         "bridge-suspected" -> "疑似跨链"
         "bridge-delivered" -> "跨链已到账"
-        "token-mint", "nft-mint" -> "铸造"
+        "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request" -> "铸造"
         "nft-mint-assisted" -> "协助铸造"
+        "batch-gas-funding", "batch-distribution", "batch-transfer" -> "批量分发"
+        "buy-consensus-urgent" -> "多组扎堆买入"
+        "mint-consensus-urgent" -> "多组扎堆 Mint"
+        "paid-contract-cluster", "free-contract-cluster" -> "多组信号"
         "ido-participation" -> "疑似认购"
         else -> event.optString("kind")
     }
@@ -28,16 +33,20 @@ internal fun walletEventSummary(event: JSONObject): String? {
         val digits = leg.optString("atoms")
         if (!digits.matches(Regex("[1-9][0-9]{0,77}"))) return@mapNotNull null
         val decimal = leg.optInt("decimals", -1)
-        val amount = if (decimal !in 0..255) "$digits 原子单位"
-        else AlertAmountFormatter.compactBigDecimal(BigDecimal(BigInteger(digits), decimal))
         val asset = leg.optString("symbol").ifBlank { leg.optString("asset").let {
-            if (it.length > 14) "${it.take(6)}…${it.takeLast(4)}" else it
+            if (it == "native") "" else if (it.length > 14) "${it.take(6)}…${it.takeLast(4)}" else it
         } }
-        val estimated = direction == "in" && event.optString("confidence") in setOf(
+        if (decimal !in 0..255) {
+            return@mapNotNull if (asset.isNotBlank()) asset else "$digits 原子单位"
+        }
+        val amount = AlertAmountFormatter.compactBigDecimal(BigDecimal(BigInteger(digits), decimal))
+        val estimated = direction == "in" && leg.optString("asset") == "native" && event.optString("confidence") in setOf(
             "swap-log+token-outflow+unwrap", "v4-swap+token-outflow",
-            "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap"
+            "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap",
+            "router-swap+wallet-flow+unwrap", "router-swap+wallet-flow+wrapped-burn",
+            "lifi-swap+wallet-flow+native-estimated"
         )
-        "${if (estimated) "~" else ""}$amount $asset"
+        "${if (estimated) "~" else ""}$amount $asset".trim()
     }
     val out = legs("out").joinToString(" + ")
     val incoming = legs("in").joinToString(" + ")
