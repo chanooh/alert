@@ -91,4 +91,30 @@ final class WalletEventTests: XCTestCase {
         XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .bridgeAndBatch, query: "").map(\.id), ["4"])
         XCTAssertEqual(AlertTextParser.filterHistory(items, filter: .all, category: .outerOnly, query: "").map(\.id), ["1", "2"])
     }
+
+    func testBtcStructuredEventDisplaysChainExplorerAndKinds() throws {
+        let now: Int64 = 1_710_000_000_000
+        let txid = String(repeating: "ab", count: 32)
+        let wallet = "bc1p" + String(repeating: "q", count: 58)
+        let json = """
+        {
+          "version": 1, "eventId": "btc:\(txid):btc-mint-commit", "family": "btc", "chain": "btc",
+          "txId": "\(txid)", "blockHeight": 979743, "observedAt": \(now),
+          "wallet": "\(wallet)",
+          "groups": ["alpha"], "asset": "commit:split-0fee",
+          "kind": "btc-mint-commit", "direction": "unknown", "state": "tentative",
+          "protocol": "Ordinals Split", "reason": "Synthetic BTC batch commit test",
+          "flows": [{"direction": "out", "asset": "native", "atoms": "500000", "symbol": "BTC", "decimals": 8}]
+        }
+        """
+        let event = try JSONDecoder().decode(WalletEvent.self, from: Data(json.utf8))
+        let item = AlertHistoryItem(id: "btc-1", level: .warning, title: "WalletMonitor · BTC 铸造 Commit",
+                                    message: "btc · btc-mint-commit · mempool", createdAt: now, walletEvent: event)
+        let digest = AlertSummaryDigest.parse(item)
+        XCTAssertEqual(digest.chainDisplayName, "BTC")
+        XCTAssertEqual(digest.actionKind, .mint)
+        XCTAssertEqual(digest.txExplorerUrl, "https://mempool.space/tx/\(txid)")
+        XCTAssertEqual(digest.outLeg?.displayText, "0.005 BTC")
+        XCTAssertEqual(AlertTextParser.filterHistory([item], filter: .all, category: .innerAndMint, query: "").map(\.id), ["btc-1"])
+    }
 }

@@ -228,6 +228,7 @@ data class AlertSummaryDigest(
             val chainDisplayName = when {
                 chainId != null -> EvmChainAssets.chainName(chainId)
                 headerChainRaw.equals("solana", ignoreCase = true) -> "Solana"
+                headerChainRaw.equals("btc", ignoreCase = true) -> "BTC"
                 else -> ""
             }
 
@@ -352,10 +353,10 @@ data class AlertSummaryDigest(
                 "curve-candidate", "internal-buy-candidate" -> AlertActionBadgeKind.CURVE_CANDIDATE
                 "bridge-start", "bridge-delivered", "bridge-suspected" -> AlertActionBadgeKind.BRIDGE
                 "ido-participation" -> AlertActionBadgeKind.IDO
-                "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent" -> AlertActionBadgeKind.PAID_CLUSTER
+                "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent", "btc-anchor-rotation" -> AlertActionBadgeKind.PAID_CLUSTER
                 "batch-gas-funding", "batch-distribution", "batch-transfer" -> AlertActionBadgeKind.BATCH_GAS
-                "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing" -> AlertActionBadgeKind.PAID_CONTRACT
-                "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request" -> AlertActionBadgeKind.MINT
+                "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing", "btc-protocol" -> AlertActionBadgeKind.PAID_CONTRACT
+                "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request", "btc-mint-commit" -> AlertActionBadgeKind.MINT
                 "nft-mint-assisted" -> AlertActionBadgeKind.MINT_ASSISTED
                 else -> when {
                     item.title.contains("外盘买入") -> AlertActionBadgeKind.OUTER_BUY

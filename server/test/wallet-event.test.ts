@@ -27,4 +27,16 @@ test("malformed, oversized or unknown wallet contexts are not signed", () => {
     txId:"aB".repeat(44)};
   delete solana.chainId; delete solana.asset; delete solana.wallet;
   assert.equal(JSON.parse(Buffer.from(parseWalletEvent(solana)!, "base64url").toString()).txId, solana.txId);
+  const btc = {...details, family:"btc", chain:"btc", chainId:undefined,
+    txId:"ab".repeat(32),
+    blockHash:"00".repeat(8) + "cd".repeat(24),
+    wallet:"bc1p" + "q".repeat(58),
+    target:"bc1q" + "p".repeat(38),
+    asset:"alkanes:29ff7f818c",
+    flows:[{direction:"out", asset:"native", atoms:"500000", symbol:"BTC", decimals:8}]};
+  delete btc.chainId;
+  const parsedBtc = JSON.parse(Buffer.from(parseWalletEvent(btc)!, "base64url").toString());
+  assert.equal(parsedBtc.family, "btc");
+  assert.equal(parsedBtc.txId, btc.txId);
+  assert.equal(parsedBtc.wallet, btc.wallet);
 });

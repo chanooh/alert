@@ -765,10 +765,10 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         case "curve-candidate", "internal-buy-candidate": kind = .curveCandidate
         case "bridge-start", "bridge-delivered", "bridge-suspected": kind = .bridge
         case "ido-participation": kind = .ido
-        case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": kind = .paidCluster
+        case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent", "btc-anchor-rotation": kind = .paidCluster
         case "batch-gas-funding", "batch-distribution", "batch-transfer": kind = .batchGas
-        case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing": kind = .paidContract
-        case "nft-mint", "token-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request": kind = .mint
+        case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing", "btc-protocol": kind = .paidContract
+        case "nft-mint", "token-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request", "btc-mint-commit": kind = .mint
         case "nft-mint-assisted": kind = .mintAssisted
         default: kind = .generic
         }
@@ -789,10 +789,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             return AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress,
                                 isEstimated: estimatedIncoming, rawAmount: leg.rawAmount)
         }
-        let explorer = chain?.explorerTxPrefix ?? ""
+        let isBtc = event.family == "btc" || event.chain == "btc"
+        let explorer = isBtc ? "https://mempool.space/tx/" : (chain?.explorerTxPrefix ?? "")
+        let chainLabel = isBtc ? "BTC" : (custom?.name ?? chain?.displayName ?? event.chain)
         return AlertSummaryDigest(
             isWalletMonitorAlert: true, actionKind: kind, isNftMint: event.kind == "nft-mint",
-            nftTokenId: event.tokenId ?? "", chain: chain, chainId: id, chainDisplayName: custom?.name ?? chain?.displayName ?? event.chain,
+            nftTokenId: event.tokenId ?? "", chain: chain, chainId: id, chainDisplayName: chainLabel,
             protocolLabel: event.protocol ?? "", groups: event.groups, payerWallet: event.wallet ?? "", targetContract: event.target ?? "",
             methodSelector: event.selector ?? "", methodSignature: "", methodArgsSummary: "", tokenAddress: token,
             tokenSymbol: event.flows.first { $0.asset == token }?.symbol ?? knownQuoteSymbol(token, chainId: id) ?? "",
@@ -808,7 +810,8 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         let lower = line.lowercased()
         let markers = [
             "dex", "four.meme", "openfour", "flap", "rh.fun", "ascii env", "seaport", "pump", "jupiter", "orca",
-            "layerzero", "wormhole", "relay", "across", "cctp", "portal", "inbox", "uniswap", "pancake"
+            "layerzero", "wormhole", "relay", "across", "cctp", "portal", "inbox", "uniswap", "pancake",
+            "alkanes", "ordinals", "ord dropz", "qbrc-20", "brc-20", "crc-20", "shord", "satflow", "taproot", "btc psbt"
         ]
         return markers.contains { lower.contains($0) }
     }
