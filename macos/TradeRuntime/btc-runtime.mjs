@@ -224,12 +224,27 @@ function interpretAlkaneCellpack(cellpack, edicts) {
     if (op === 78n) return { contract, opcode: '78', action: 'unwrap', tokenId: '32:0', summary: 'Unwrap frBTC (32:0) → BTC', path: [] };
   }
   if (op === 13n && args.length >= 5) {
-    const amountIn = args[0], minOut = args[1], deadline = args[2], pathLen = Number(args[3]);
+    let amountIn, minOut, deadline;
     const path = [];
-    if (pathLen >= 2 && pathLen <= 6) {
-      for (let k = 0; k < pathLen; k++) {
-        const pb = args[4 + k * 2], pt = args[4 + k * 2 + 1] ?? 0n;
+    const pLenB = Number(args[0]);
+    if (Number.isSafeInteger(pLenB) && pLenB >= 2 && pLenB <= 6 && args.length >= 1 + pLenB * 2 + 3) {
+      for (let k = 0; k < pLenB; k++) {
+        const pb = args[1 + k * 2], pt = args[2 + k * 2] ?? 0n;
         if (pb != null) path.push(`${pb}:${pt}`);
+      }
+      amountIn = args[1 + pLenB * 2];
+      minOut = args[2 + pLenB * 2];
+      deadline = args[3 + pLenB * 2];
+    } else {
+      amountIn = args[0];
+      minOut = args[1];
+      deadline = args[2];
+      const pathLen = Number(args[3]);
+      if (Number.isSafeInteger(pathLen) && pathLen >= 2 && pathLen <= 6) {
+        for (let k = 0; k < pathLen; k++) {
+          const pb = args[4 + k * 2], pt = args[4 + k * 2 + 1] ?? 0n;
+          if (pb != null) path.push(`${pb}:${pt}`);
+        }
       }
     }
     const pathStr = path.map(id => formatAlkaneId(...id.split(':'))).join(' → ');
