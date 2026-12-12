@@ -453,17 +453,21 @@ public struct AlertSummaryDigest: Equatable, Sendable {
 
         // 1. Chain & Chain ID
         let firstFields = lines.first?.components(separatedBy: " · ") ?? []
-        let headerChain = firstFields.count >= 2 ? TradeChain(rawValue: firstFields[0].lowercased()) : nil
+        let headerChainRaw = firstFields.count >= 2 ? firstFields[0].lowercased() : ""
+        let isBtcHeader = headerChainRaw == "btc" || item.message.lowercased().contains("mempool.space/tx/")
+        let headerChain = firstFields.count >= 2 ? TradeChain(rawValue: headerChainRaw) : nil
         let headerKind = firstFields.count >= 2 ? firstFields[1] : ""
 
-        let chainId = intent?.chainId ?? item.trade?.chainId ?? headerChain?.chainId ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId
+        let chainId = isBtcHeader ? nil : (intent?.chainId ?? item.trade?.chainId ?? headerChain?.chainId ?? TradeChain.infer(from: "\(item.title)\n\(item.message)")?.chainId)
         let chain: TradeChain? = {
+            if isBtcHeader { return nil }
             if let id = chainId, let known = TradeChain.from(chainId: id) { return known }
             if let headerChain { return headerChain }
             if let id = chainId, customChains?.contains(where: { $0.chainId == id }) == true { return .custom }
             return TradeChain.infer(from: "\(item.title)\n\(item.message)")
         }()
         let chainDisplayName: String = {
+            if isBtcHeader { return "BTC" }
             if let id = chainId, let custom = customChains?.first(where: { $0.chainId == id }) { return custom.name }
             if let chain { return chain.displayName }
             if let id = chainId { return "链 \(id)" }
@@ -494,10 +498,10 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             case "curve-candidate", "internal-buy-candidate": return .curveCandidate
             case "bridge-start", "bridge-delivered", "bridge-suspected": return .bridge
             case "ido-participation": return .ido
-            case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent": return .paidCluster
+            case "paid-contract-cluster", "free-contract-cluster", "buy-consensus-urgent", "mint-consensus-urgent", "btc-anchor-rotation": return .paidCluster
             case "batch-gas-funding", "batch-distribution", "batch-transfer": return .batchGas
-            case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing": return .paidContract
-            case "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request": return .mint
+            case "paid-contract", "relay-deposit", "asset-redemption", "liquidity-add", "card-transfer", "card-listing", "btc-protocol": return .paidContract
+            case "token-mint", "nft-mint", "nft-mint-candidate", "nft-reservation", "mint-ticket", "nft-open-request", "nft-upgrade-request", "btc-mint-commit": return .mint
             case "nft-mint-assisted": return .mintAssisted
             default:
                 if item.title.contains("内盘卖出") { return .innerSell }
@@ -520,7 +524,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var protocolLabel = ""
         var groups: [String] = []
         var nativeSentCompact = ""
-        var nativeSentSymbol = chain?.nativeSymbol ?? "原生币"
+        var nativeSentSymbol = isBtcHeader ? "BTC" : (chain?.nativeSymbol ?? "原生币")
         var parsedSpentLeg: AlertFlowLeg? = nil
         var parsedReceivedLeg: AlertFlowLeg? = nil
         var reasonNote = ""
@@ -528,19 +532,28 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         var directExplorerUrl = ""
 
         let knownPrefixes = [
-            "方向 ", "花费 ", "估计流出 ", "实收 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
-            "代币净流出 ", "代币净流入 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
-            "同类交互 ", "目标链 ", "收到 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
+            "方向 ", "花费 ", "支出 ", "估计流出 ", "实收 ", "收到 ", "估计流入 ", "资产 ", "付款钱包 ", "交互合约 ", "随交易发送 ",
+            "代币净流出 ", "代币净流入 ", "代币合约 ", "检测到 ", "消息接收地址 ", "首批接收地址 ", "接收地址 ", "参数中每笔 ",
+            "同类交互 ", "目标链 ", "NFT #", "NFT 铸入合约金库 ", "执行失败",
             "疑似内盘买入", "http://", "https://"
         ]
 
+        var btcAssetSlug = ""
         func parseAmountSymbol(_ text: String, assetAddress: String = "") -> AlertFlowLeg? {
-            let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
+            let clean = text
+                .replacingOccurrences(of: "（未扣退款）", with: "")
+                .replacingOccurrences(of: "（不扣退款）", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            let parts = clean.split(separator: " ")
             guard parts.count >= 2 else { return nil }
+            let rawAmt = String(parts[0])
+            let isEst = rawAmt.hasPrefix("~")
+            let amt = isEst ? String(rawAmt.dropFirst()) : rawAmt
             return AlertFlowLeg(
-                amountText: AlertAmountFormatter.compactDecimal(String(parts[0])),
+                amountText: AlertAmountFormatter.compactDecimal(amt),
                 symbol: String(parts[1]),
-                assetAddress: assetAddress
+                assetAddress: assetAddress,
+                isEstimated: isEst
             )
         }
 
@@ -604,6 +617,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 }
                 continue
             }
+            if line.hasPrefix("支出 ") {
+                if parsedSpentLeg == nil {
+                    parsedSpentLeg = parseAmountSymbol(String(line.dropFirst("支出 ".count)))
+                }
+                continue
+            }
             if line.hasPrefix("估计流出 ") {
                 if parsedSpentLeg == nil, let leg = parseAmountSymbol(String(line.dropFirst("估计流出 ".count))) {
                     parsedSpentLeg = AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress, isEstimated: true)
@@ -613,6 +632,12 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             if line.hasPrefix("实收 ") {
                 if parsedReceivedLeg == nil {
                     parsedReceivedLeg = parseAmountSymbol(String(line.dropFirst("实收 ".count)))
+                }
+                continue
+            }
+            if line.hasPrefix("收到 ") {
+                if parsedReceivedLeg == nil {
+                    parsedReceivedLeg = parseAmountSymbol(String(line.dropFirst("收到 ".count)))
                 }
                 continue
             }
@@ -643,8 +668,13 @@ public struct AlertSummaryDigest: Equatable, Sendable {
                 }
                 continue
             }
-            if line.hasPrefix("资产 ")
-                || line.hasPrefix("消息接收地址 ") || line.hasPrefix("首批接收地址 ") || line.hasPrefix("接收地址 ") || line.hasPrefix("参数中每笔 ") || line.hasPrefix("同类交互 ") {
+            if line.hasPrefix("资产 ") {
+                if isBtcHeader && btcAssetSlug.isEmpty {
+                    btcAssetSlug = String(line.dropFirst("资产 ".count)).trimmingCharacters(in: .whitespaces)
+                }
+                continue
+            }
+            if line.hasPrefix("消息接收地址 ") || line.hasPrefix("首批接收地址 ") || line.hasPrefix("接收地址 ") || line.hasPrefix("参数中每笔 ") || line.hasPrefix("同类交互 ") || line.hasPrefix("代币合约 ") {
                 continue
             }
             if line.hasPrefix("疑似内盘买入") || line.hasPrefix("执行失败")
@@ -671,18 +701,38 @@ public struct AlertSummaryDigest: Equatable, Sendable {
         let candidates = (chain == .solana)
             ? AlertTextParser.solanaTradeInputCandidates(from: item.message)
             : AlertTextParser.tradeInputCandidates(from: item.message)
+        let btcTxHash: String? = {
+            guard isBtcHeader else { return nil }
+            let patterns = [
+                #"(?i)https?://(?:mempool\.space|blockstream\.info|ordiscan\.com|ordpool\.space|unisat\.io)/tx/([0-9a-f]{64})\b"#,
+                #"(?i)(?<![0-9a-fx])([0-9a-f]{64})(?![0-9a-f])"#
+            ]
+            let ns = item.message as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            for pat in patterns {
+                if let rx = try? NSRegularExpression(pattern: pat),
+                   let m = rx.firstMatch(in: item.message, range: range),
+                   m.numberOfRanges > 1 {
+                    return ns.substring(with: m.range(at: 1)).lowercased()
+                }
+            }
+            return nil
+        }()
         let txHash = intent?.sourceHash(in: item)
             ?? (item.trade?.txHash.isEmpty == false ? item.trade!.txHash : nil)
+            ?? btcTxHash
             ?? candidates.preferredTransaction
             ?? candidates.transactionHashes.first
             ?? ""
         let tokenAddress = intent?.token(in: item)
             ?? (item.trade?.token.isEmpty == false ? item.trade!.token : nil)
+            ?? (btcAssetSlug.isEmpty ? nil : btcAssetSlug)
             ?? candidates.preferredToken
             ?? ""
 
         let txExplorerUrl: String = {
             if !directExplorerUrl.isEmpty { return directExplorerUrl }
+            if isBtcHeader && txHash.count == 64 { return "https://mempool.space/tx/\(txHash)" }
             guard !txHash.isEmpty, let prefix = chain?.explorerTxPrefix, !prefix.isEmpty else { return "" }
             return prefix + txHash
         }()
