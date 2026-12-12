@@ -92,3 +92,42 @@ test("historical vendor-fallback fields are ignored without losing ACK state", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("burst concurrent writes coalesce without losing records or state updates", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alert-store-burst-"));
+  const file = join(dir, "alerts.json");
+  try {
+    const store = new AlertStore(file);
+    await store.init();
+    const base = 1_700_000_000_000;
+    const alerts = Array.from({ length: 120 }, (_, i) =>
+      signAlert(
+        {
+          id: `evt-burst-${i}`,
+          deviceId: "device-test",
+          level: "info",
+          title: `Burst ${i}`,
+          message: `Message ${i}`,
+          createdAt: base + i,
+        },
+        "test-secret",
+      ),
+    );
+
+    await Promise.all(alerts.map((alert) => store.add(alert)));
+    await Promise.all(alerts.slice(0, 60).map((alert, i) => store.markSent(alert.id, base + 1000 + i)));
+    await Promise.all(alerts.slice(0, 30).map((alert, i) => store.acknowledge(alert.id, base + 2000 + i)));
+
+    const reloaded = new AlertStore(file);
+    await reloaded.init();
+    assert.equal(reloaded.list().length, 120);
+    assert.equal(reloaded.get("evt-burst-0")?.status, "acked");
+    assert.equal(reloaded.get("evt-burst-29")?.status, "acked");
+    assert.equal(reloaded.get("evt-burst-30")?.status, "pending");
+    assert.equal(reloaded.get("evt-burst-30")?.attempts, 1);
+    assert.equal(reloaded.get("evt-burst-119")?.status, "pending");
+    assert.equal(reloaded.get("evt-burst-119")?.attempts, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

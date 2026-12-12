@@ -12,7 +12,12 @@ export type AlertRecord = SignedAlert & {
 
 export class AlertStore {
   private records = new Map<string, AlertRecord>();
-  private writeChain: Promise<void> = Promise.resolve();
+  private activeFlush: Promise<void> | null = null;
+  private queuedFlush: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  } | null = null;
   private pendingWrites = new Set<string>();
 
   constructor(private readonly filePath: string) {}
@@ -115,12 +120,41 @@ export class AlertStore {
   }
 
   private persist(): Promise<void> {
-    const snapshot = JSON.stringify(this.list(), null, 2);
+    if (!this.activeFlush) {
+      return this.startFlush();
+    }
+    if (!this.queuedFlush) {
+      let resolve!: () => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      this.queuedFlush = { promise, resolve, reject };
+    }
+    return this.queuedFlush.promise;
+  }
+
+  private startFlush(): Promise<void> {
+    const run = this.flushOnce();
+    this.activeFlush = run;
+    const done = () => {
+      queueMicrotask(() => {
+        this.activeFlush = null;
+        const next = this.queuedFlush;
+        if (!next) return;
+        this.queuedFlush = null;
+        this.startFlush().then(next.resolve, next.reject);
+      });
+    };
+    run.then(done, done);
+    return run;
+  }
+
+  private async flushOnce(): Promise<void> {
+    const snapshot = JSON.stringify(this.list());
     const tempPath = `${this.filePath}.tmp`;
-    this.writeChain = this.writeChain.catch(() => {}).then(async () => {
-      await writeFile(tempPath, snapshot, { encoding: "utf8", mode: 0o600 });
-      await rename(tempPath, this.filePath);
-    });
-    return this.writeChain;
+    await writeFile(tempPath, snapshot, { encoding: "utf8", mode: 0o600 });
+    await rename(tempPath, this.filePath);
   }
 }
