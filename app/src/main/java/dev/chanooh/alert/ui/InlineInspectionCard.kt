@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
@@ -62,6 +63,7 @@ import dev.chanooh.alert.trade.BtcLineageItem
 import dev.chanooh.alert.trade.BtcOrdinalsInfo
 import dev.chanooh.alert.trade.BtcProtostoneStep
 import dev.chanooh.alert.trade.BtcRunestoneInfo
+import dev.chanooh.alert.trade.BtcTransferredAsset
 import dev.chanooh.alert.trade.BtcUtxoRow
 import dev.chanooh.alert.trade.EvmChainAssets
 import dev.chanooh.alert.trade.NATIVE
@@ -623,6 +625,44 @@ internal fun InlineBtcInspectionCard(
                 InlineChip(text = "源: ${inspection.mirror}")
             }
 
+            // Action Headline Banner (clearly separates Mint/Reveal vs Transferred Asset / PSBT Sale!)
+            if (inspection.actionHeadline.isNotBlank()) {
+                val isNonMint = inspection.actionHeadline.contains("非 Mint")
+                val bannerAccent = if (isNonMint) Color(0xFF6366F1) else Color(0xFFEA580C)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(11.dp),
+                    color = bannerAccent.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.30f))
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = inspection.actionHeadline,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // Transferred Assets traced via Ordinal Theory FIFO multi-hop provenance (shows exact PNG image / text!)
+            if (inspection.transferredAssets.isNotEmpty()) {
+                SectionSubheader("追溯到的链上资产（非 Mint · 原铭刻溯源）")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    inspection.transferredAssets.forEach { asset ->
+                        TransferredAssetCard(
+                            asset = asset,
+                            onDrillTx = onDrillTx,
+                            onCopy = onCopy
+                        )
+                    }
+                }
+            }
+
             // Alkanes Protostone Callstack
             if (inspection.protostones.isNotEmpty()) {
                 SectionSubheader("Alkanes Protostone 调用链 (${inspection.protostones.size} 步)")
@@ -1034,7 +1074,10 @@ private fun OrdinalsEnvelopeCard(
                             .fillMaxWidth()
                             .heightIn(min = 96.dp, max = 260.dp)
                             .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Fit
+                        contentScale = ContentScale.Fit,
+                        filterQuality = if ((ord.imageWidth ?: 999) <= 128 && (ord.imageHeight ?: 999) <= 128) {
+                            FilterQuality.None
+                        } else FilterQuality.Medium
                     )
                 }
             }
@@ -1072,6 +1115,156 @@ private fun OrdinalsEnvelopeCard(
             }
             if (!ord.delegate.isNullOrBlank()) {
                 InlineKeyValue("Delegate", ord.delegate, monospace = true)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TransferredAssetCard(
+    asset: BtcTransferredAsset,
+    onDrillTx: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    val accent = Color(0xFF6366F1)
+    val ord = asset.ordinals
+    val bitmap = remember(ord?.imageBytes) {
+        ord?.imageBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                InlineChip(
+                    text = "非 Mint · 追溯 ${asset.hops} 跳",
+                    containerColor = accent.copy(alpha = 0.16f),
+                    contentColor = accent
+                )
+                asset.originBlockHeight?.let { h ->
+                    InlineChip(text = "原铭刻 #$h")
+                }
+                InlineChip(text = "vout #${asset.voutIndex} · ${asset.sats} sats")
+                if (ord?.imageWidth != null && ord.imageHeight != null) {
+                    InlineChip(text = "${ord.imageWidth}×${ord.imageHeight}")
+                }
+            }
+
+            if (bitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = "溯源铭文图片",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 110.dp, max = 240.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                        contentScale = ContentScale.Fit,
+                        filterQuality = if ((ord?.imageWidth ?: 999) <= 128 && (ord?.imageHeight ?: 999) <= 128) {
+                            FilterQuality.None
+                        } else FilterQuality.Medium
+                    )
+                }
+            }
+
+            Text(
+                text = asset.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (!ord?.textPreview.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ord!!.textPreview!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        CompactIconBox(Icons.Rounded.ContentCopy, "复制铭文文本") {
+                            onCopy("铭文文本", ord.textPreview!!)
+                        }
+                    }
+                }
+            }
+
+            if (!asset.inscriptionId.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Inscription ID", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SelectionContainer {
+                            Text(
+                                text = asset.inscriptionId,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    CompactIconBox(Icons.Rounded.ContentCopy, "复制 Inscription ID") {
+                        onCopy("Inscription ID", asset.inscriptionId)
+                    }
+                }
+            }
+
+            if (asset.recipient.isNotBlank()) {
+                InlineKeyValue("当前接收地址", asset.recipient, monospace = true)
+            }
+
+            OutlinedButton(
+                onClick = { onDrillTx(asset.originTxid) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Rounded.SubdirectoryArrowRight, null, Modifier.size(16.dp), tint = accent)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "穿透查看原铭刻交易 (${AlertTextParser.abbreviate(asset.originTxid, 8, 6)})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
             }
         }
     }

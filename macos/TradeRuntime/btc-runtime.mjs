@@ -357,7 +357,7 @@ export function decodeInscriptions(tx) {
       while ((pos = buf.indexOf(marker, pos)) !== -1) {
         const pushes = readScriptPushes(buf, pos + marker.length);
         pos += marker.length;
-        let inBody = false, contentType = '', metaprotocol = '', contentEncoding = '', parentHex = '', delegateHex = '';
+        let inBody = false, contentType = '', metaprotocol = '', contentEncoding = '', parentHex = '', delegateHex = '', pointer = null;
         const bodyChunks = [];
         for (let idx = 0; idx < pushes.length; idx++) {
           const cur = pushes[idx];
@@ -368,6 +368,11 @@ export function decodeInscriptions(tx) {
           if (val !== undefined) {
             idx++;
             if (tag === 1) contentType = val.toString('utf8').trim();
+            else if (tag === 2) {
+              let ptr = 0;
+              for (let b = 0; b < Math.min(val.length, 6); b++) ptr += val[b] * (2 ** (b * 8));
+              pointer = ptr;
+            }
             else if (tag === 3) parentHex = val.toString('hex');
             else if (tag === 7) metaprotocol = val.toString('utf8').trim();
             else if (tag === 9) contentEncoding = val.toString('utf8').trim();
@@ -404,6 +409,7 @@ export function decodeInscriptions(tx) {
         }
         list.push({
           index: index++,
+          pointer,
           contentType: contentType || 'unknown',
           contentTypeShort: ctShort,
           contentEncoding: contentEncoding || null,
@@ -477,11 +483,12 @@ function detectCommitPattern(tx) {
       platformFeeSats += val;
       continue;
     }
-    if (v?.scriptpubkey_type === 'v1_p2tr' && addr && !inputAddrs.has(addr) && val >= 330) {
+    // A real Commit UTXO holds postage + Reveal fee (>= 560 sats); 330/546 sats is an already-inscribed asset transfer.
+    if (v?.scriptpubkey_type === 'v1_p2tr' && addr && !inputAddrs.has(addr) && val >= 560) {
       p2tr.push({ vout: i, address: addr, sats: val });
     }
   }
-  const small = p2tr.filter(o => o.sats >= 330 && o.sats <= 15_000);
+  const small = p2tr.filter(o => o.sats >= 560 && o.sats <= 15_000);
   let splitCount = 0;
   if (small.length >= 5) {
     const sorted = [...small].sort((a, b) => a.sats - b.sats);
@@ -504,6 +511,7 @@ export function inspectBtcTxData(tx, {
   parentCommitTx = null,
   outspends = null,
   firstChildRevealTx = null,
+  transferredAssets = [],
   walletStats = null,
   sourceMirror = '',
 } = {}) {
@@ -715,6 +723,24 @@ export function inspectBtcTxData(tx, {
     protocol = 'Taproot Deep Script';
     headline = `Taproot 深度脚本交互 (${witnessInfo.maxStackItems} 项 witness · 脚本 ${witnessInfo.leafScriptBytes} B)`;
     tags.push('Taproot Deep Script', `${witnessInfo.maxStackItems} witness`);
+  } else if (transferredAssets.length) {
+    const first = transferredAssets[0];
+    const isPsbt = inputAddrs.size >= 2;
+    const kindPrefix = isPsbt ? 'PSBT 市场成交（非 Mint）' : '已铭刻资产转移/交付（非 Mint）';
+    if (first.assetType === 'ordinals' && first.inscription) {
+      const ins = first.inscription;
+      protocol = isPsbt ? 'BTC PSBT Market' : (ins.jsonProtocol || 'Ordinals 转移');
+      const desc = ins.jsonProtocol
+        ? `${ins.jsonProtocol} ${ins.jsonOp ?? ''} ${ins.jsonTick ?? ''}${ins.jsonAmt ? ` (${ins.jsonAmt})` : ''}`.trim()
+        : `${ins.contentTypeShort}${ins.pngSize ? ` (${ins.pngSize})` : ''}${ins.textPreview ? ` · ${ins.textPreview.slice(0, 48)}` : ''}`;
+      headline = `${kindPrefix} · ${desc}`;
+      tags.push('非 Mint', `溯源 ${first.hops} 跳`, ins.jsonProtocol || ins.contentTypeShort);
+      if (isPsbt) tags.push('PSBT');
+    } else {
+      protocol = first.assetType === 'alkanes' ? 'Alkanes 转移' : first.assetType === 'runes' ? 'Runes 转移' : 'BTC 资产转移';
+      headline = `${kindPrefix} · ${first.summary}`;
+      tags.push('非 Mint', `溯源 ${first.hops} 跳`);
+    }
   } else if (lineage?.role === 'commit') {
     protocol = lineage.zeroPlatformFee ? 'Ordinals Scientist Commit' : 'Ord Dropz Commit';
     headline = lineage.splitCount >= 5
@@ -758,6 +784,7 @@ export function inspectBtcTxData(tx, {
     alkanesSteps,
     runestone,
     inscriptions,
+    transferredAssets,
     opReturns,
     witnessInfo,
     lineage,
@@ -834,7 +861,17 @@ export class BtcRuntime {
       ? this.fetchEsplora(`/address/${focusWallet}`, { timeoutMs: 5000 }).then(r => r.data).catch(() => null)
       : Promise.resolve(null);
 
-    const [parentCommitTx, outspends, walletStats] = await Promise.all([parentPromise, outspendsPromise, walletPromise]);
+    // If no inline inscription/runes/alkanes, trace spent dust/postage UTXOs backward via Ordinal Theory FIFO (up to 8 hops)
+    // to recover the exact transferred inscription image/text & prove whether this tx is a Mint or transfer/sale!
+    const rawOpret = (tx?.vout ?? []).find(v => v?.scriptpubkey_type === 'op_return' || v?.scriptpubkey?.startsWith('6a'))?.scriptpubkey ?? '';
+    const hasInlineAsset = inscriptions.length > 0 || rawOpret.toLowerCase().startsWith('6a5d');
+    const transferredPromise = !hasInlineAsset
+      ? this.traceTransferredAssets(tx, { maxHops: 8 })
+      : Promise.resolve([]);
+
+    const [parentCommitTx, outspends, walletStats, transferredAssets] = await Promise.all([
+      parentPromise, outspendsPromise, walletPromise, transferredPromise,
+    ]);
 
     // If Commit already has a Reveal output spent, fetch the first Reveal tx so we preview the actual inscription!
     let firstChildRevealTx = null;
@@ -851,8 +888,152 @@ export class BtcRuntime {
       parentCommitTx,
       outspends,
       firstChildRevealTx,
+      transferredAssets,
       walletStats,
       sourceMirror: mirror,
     });
+  }
+
+  /**
+   * Ordinal Theory FIFO backward sat-offset tracer (pure Esplora, zero paid indexers).
+   * Traces spent dust/postage UTXOs (330..10,000 sats) up to maxHops back to their Reveal tx,
+   * matching exact envelope pointer offsets in multi-inscription batches!
+   */
+  async traceTransferredAssets(tx, { maxHops = 8 } = {}) {
+    const vins = tx?.vin ?? [];
+    const vouts = tx?.vout ?? [];
+    const candidates = [];
+    let cumIn = 0;
+    for (let vi = 0; vi < vins.length && candidates.length < 2; vi++) {
+      const v = vins[vi];
+      const val = Number(v?.prevout?.value ?? 0);
+      const stype = v?.prevout?.scriptpubkey_type ?? '';
+      if (v?.txid && val >= 330 && val <= 10_000 && ['v1_p2tr', 'v0_p2wsh', 'v0_p2wpkh'].includes(stype)) {
+        // Find which output in current tx receives sat at offset cumIn via FIFO
+        let outCum = 0, outIdx = -1;
+        for (let oi = 0; oi < vouts.length; oi++) {
+          const ov = Number(vouts[oi]?.value ?? 0);
+          if (cumIn >= outCum && cumIn < outCum + ov) { outIdx = oi; break; }
+          outCum += ov;
+        }
+        candidates.push({
+          startTxid: v.txid,
+          startVout: Number(v.vout ?? 0),
+          currentVout: outIdx >= 0 ? outIdx : 0,
+          recipient: normAddr(vouts[outIdx >= 0 ? outIdx : 0]?.scriptpubkey_address),
+          sats: Number(vouts[outIdx >= 0 ? outIdx : 0]?.value ?? val),
+        });
+      }
+      cumIn += val;
+    }
+    if (!candidates.length) return [];
+
+    const results = [];
+    const seenOrigin = new Set();
+    for (const cand of candidates) {
+      let curTxid = cand.startTxid;
+      let curVout = cand.startVout;
+      let satOffset = 0;
+      const visited = new Set([tx.txid]);
+
+      for (let hop = 1; hop <= maxHops; hop++) {
+        if (!curTxid || visited.has(curTxid)) break;
+        visited.add(curTxid);
+        const anc = await this.fetchEsplora(`/tx/${curTxid}`, { timeoutMs: 5500 }).then(r => r.data).catch(() => null);
+        if (!anc || !Array.isArray(anc.vout) || !Array.isArray(anc.vin)) break;
+
+        let outOffset = satOffset;
+        for (let oi = 0; oi < curVout && oi < anc.vout.length; oi++) {
+          outOffset += Number(anc.vout[oi]?.value ?? 0);
+        }
+
+        // 1. Check if ancestor tx is an Ordinals Reveal!
+        const ancIns = decodeInscriptions(anc);
+        if (ancIns.length > 0) {
+          let matched = ancIns.find((ins, idx) => (ins.pointer ?? (idx === 0 ? 0 : null)) === outOffset);
+          if (!matched && ancIns.length === 1) matched = ancIns[0];
+          if (!matched) matched = ancIns[Math.min(curVout, ancIns.length - 1)] ?? ancIns[0];
+          const inscriptionId = `${anc.txid}i${matched.index}`;
+          if (!seenOrigin.has(inscriptionId)) {
+            seenOrigin.add(inscriptionId);
+            const desc = matched.jsonProtocol
+              ? `${matched.jsonProtocol} ${matched.jsonOp ?? ''} ${matched.jsonTick ?? ''}${matched.jsonAmt ? ` (${matched.jsonAmt})` : ''}`.trim()
+              : `${matched.contentTypeShort}${matched.pngSize ? ` (${matched.pngSize})` : ''}${matched.textPreview ? ` · ${matched.textPreview.slice(0, 60)}` : ''}`;
+            results.push({
+              assetType: 'ordinals',
+              inscriptionId,
+              originTxid: anc.txid,
+              originBlockHeight: anc.status?.confirmed ? (anc.status.block_height ?? null) : null,
+              hops: hop,
+              voutIndex: cand.currentVout,
+              recipient: cand.recipient,
+              sats: cand.sats,
+              summary: desc,
+              inscription: matched,
+            });
+          }
+          break;
+        }
+
+        // 2. Check if hop 1..2 ancestor carried Alkanes / Runes OP_RETURN
+        if (hop <= 2) {
+          const ancOpret = anc.vout.find(o => o?.scriptpubkey_type === 'op_return' || o?.scriptpubkey?.startsWith('6a'))?.scriptpubkey ?? '';
+          if (ancOpret.toLowerCase().startsWith('6a5d')) {
+            const aSteps = ancOpret.toLowerCase().includes('ff7f') ? decodeProtostones(ancOpret) : [];
+            if (aSteps.length) {
+              results.push({
+                assetType: 'alkanes',
+                inscriptionId: null,
+                originTxid: anc.txid,
+                originBlockHeight: anc.status?.confirmed ? (anc.status.block_height ?? null) : null,
+                hops: hop,
+                voutIndex: cand.currentVout,
+                recipient: cand.recipient,
+                sats: cand.sats,
+                summary: aSteps.map(s => s.summary).filter(Boolean).join(' → ') || 'Alkanes 资产',
+                inscription: null,
+              });
+              break;
+            }
+            const rs = decodeRunestone(ancOpret);
+            if (rs && !rs.cenotaph) {
+              const rsDesc = rs.mint ? `Mint ${rs.mint.name} (${rs.mint.id})`
+                : rs.etching ? `Etch ${rs.etching.name}`
+                : rs.edicts?.length ? `Runes ${rs.edicts[0].name} (${rs.edicts[0].id}) ×${rs.edicts[0].amount}`
+                : 'Runes 资产';
+              results.push({
+                assetType: 'runes',
+                inscriptionId: null,
+                originTxid: anc.txid,
+                originBlockHeight: anc.status?.confirmed ? (anc.status.block_height ?? null) : null,
+                hops: hop,
+                voutIndex: cand.currentVout,
+                recipient: cand.recipient,
+                sats: cand.sats,
+                summary: rsDesc,
+                inscription: null,
+              });
+              break;
+            }
+          }
+        }
+
+        // 3. Step backward via Ordinal Theory FIFO input mapping
+        let inCum = 0, stepped = false;
+        for (const pv of anc.vin) {
+          const pval = Number(pv?.prevout?.value ?? 0);
+          if (outOffset >= inCum && outOffset < inCum + pval) {
+            satOffset = outOffset - inCum;
+            curTxid = pv.txid;
+            curVout = Number(pv.vout ?? 0);
+            stepped = true;
+            break;
+          }
+          inCum += pval;
+        }
+        if (!stepped) break;
+      }
+    }
+    return results;
   }
 }

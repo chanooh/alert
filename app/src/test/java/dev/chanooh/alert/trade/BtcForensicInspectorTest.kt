@@ -88,4 +88,53 @@ class BtcForensicInspectorTest {
         assertTrue(parsed.outputs[0].tags.contains("监控钱包"))
         assertTrue(parsed.outputs[0].tags.contains("邮资 546 sats"))
     }
+
+    @Test
+    fun tracesTransferredOrdinalsAcrossHopsWithPointerOffset() {
+        val revealTxid = "1".repeat(64)
+        val hop1Txid = "2".repeat(64)
+        val currentTxid = "3".repeat(64)
+
+        // Two envelopes in one batch reveal: #0 at pointer 0 ("A"), #1 at pointer 1500 (0x05dc -> le dc05) ("B")
+        val env0 = "0063036f726401010a746578742f706c61696e00014168"
+        val env1 = "0063036f726401010a746578742f706c61696e010202dc0500014268"
+        val revealTx = JSONObject()
+            .put("txid", revealTxid)
+            .put("status", JSONObject().put("confirmed", true).put("block_height", 978911))
+            .put("vin", JSONArray().put(JSONObject().put("witness", JSONArray().put(env0 + env1))))
+            .put("vout", JSONArray()
+                .put(JSONObject().put("value", 1500).put("scriptpubkey_type", "v0_p2wsh").put("scriptpubkey_address", "bc1qvault0"))
+                .put(JSONObject().put("value", 1500).put("scriptpubkey_type", "v0_p2wsh").put("scriptpubkey_address", "bc1qvault1"))
+            )
+        val hop1Tx = JSONObject()
+            .put("txid", hop1Txid)
+            .put("status", JSONObject().put("confirmed", true).put("block_height", 979378))
+            .put("vin", JSONArray().put(
+                JSONObject().put("txid", revealTxid).put("vout", 1)
+                    .put("prevout", JSONObject().put("value", 1500).put("scriptpubkey_type", "v0_p2wsh").put("scriptpubkey_address", "bc1qvault1"))
+            ))
+            .put("vout", JSONArray().put(
+                JSONObject().put("value", 546).put("scriptpubkey_type", "v1_p2tr").put("scriptpubkey_address", "bc1pseller")
+            ))
+        val currentTx = JSONObject()
+            .put("txid", currentTxid)
+            .put("status", JSONObject().put("confirmed", true).put("block_height", 979786))
+            .put("vin", JSONArray().put(
+                JSONObject().put("txid", hop1Txid).put("vout", 0)
+                    .put("prevout", JSONObject().put("value", 546).put("scriptpubkey_type", "v1_p2tr").put("scriptpubkey_address", "bc1pseller"))
+            ))
+            .put("vout", JSONArray().put(
+                JSONObject().put("value", 546).put("scriptpubkey_type", "v1_p2tr").put("scriptpubkey_address", "bc1pbuyer")
+            ))
+
+        val store = mapOf(revealTxid to revealTx, hop1Txid to hop1Tx)
+        val traced = BtcForensicInspector.traceTransferredAssets(currentTx, maxHops = 5) { store[it] }
+        assertEquals(1, traced.size)
+        assertEquals("ordinals", traced[0].assetType)
+        assertEquals("${revealTxid}i1", traced[0].inscriptionId)
+        assertEquals(2, traced[0].hops)
+        assertEquals(978911L, traced[0].originBlockHeight)
+        assertEquals("B", traced[0].ordinals?.textPreview)
+        assertEquals("bc1pbuyer", traced[0].recipient)
+    }
 }

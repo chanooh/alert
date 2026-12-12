@@ -79,7 +79,21 @@ data class BtcOrdinalsInfo(
     val imageHeight: Int?,
     val imageBytes: ByteArray?,
     val textPreview: String?,
-    val jsonKind: String?
+    val jsonKind: String?,
+    val pointer: Long? = null
+)
+
+data class BtcTransferredAsset(
+    val assetType: String, // "ordinals", "alkanes", "runes"
+    val inscriptionId: String?,
+    val originTxid: String,
+    val originBlockHeight: Long?,
+    val hops: Int,
+    val voutIndex: Int,
+    val recipient: String,
+    val sats: Long,
+    val summary: String,
+    val ordinals: BtcOrdinalsInfo?
 )
 
 data class BtcOpReturnNote(
@@ -134,7 +148,9 @@ data class BtcInspection(
     val inputs: List<BtcUtxoRow>,
     val outputs: List<BtcUtxoRow>,
     val lineage: List<BtcLineageItem>,
-    val actorStats: BtcWalletStats?
+    val actorStats: BtcWalletStats?,
+    val transferredAssets: List<BtcTransferredAsset> = emptyList(),
+    val actionHeadline: String = ""
 )
 
 /**
@@ -283,7 +299,228 @@ object BtcForensicInspector {
             }.getOrNull()
         } else null
 
-        return inspection.copy(lineage = lineage, actorStats = stats)
+        // Ordinal Theory FIFO multi-hop provenance tracer for transferred/purchased inscriptions (non-Mint!)
+        val transferredAssets = if (inspection.ordinals.isEmpty() && inspection.protostones.isEmpty() && inspection.runestone == null) {
+            runCatching {
+                traceTransferredAssets(tx, maxHops = 8) { prevTxid ->
+                    runCatching { JSONObject(fetchFirstOk("/tx/$prevTxid").second) }.getOrNull()
+                }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val headline = buildActionHeadline(inspection, transferredAssets)
+        return inspection.copy(
+            lineage = lineage,
+            actorStats = stats,
+            transferredAssets = transferredAssets,
+            actionHeadline = headline
+        )
+    }
+
+    internal fun buildActionHeadline(
+        inspection: BtcInspection,
+        transferredAssets: List<BtcTransferredAsset> = inspection.transferredAssets
+    ): String {
+        val uniqueInAddrs = inspection.inputs.map { it.address.lowercase(Locale.ROOT) }.filter { it.isNotBlank() && !it.startsWith("(") }.distinct()
+        return when {
+            inspection.protostones.isNotEmpty() -> inspection.protostones.map { it.summary }.filter { it.isNotBlank() }.joinToString(" → ")
+            inspection.runestone != null -> {
+                val rs = inspection.runestone
+                when {
+                    rs.cenotaph -> "Runes Cenotaph（异常符文，已失效）"
+                    rs.etching != null -> "Runes 蚀刻新符文 ${rs.etching.name}"
+                    rs.mint != null -> "Runes Mint ${rs.mint.name} (${rs.mint.id})"
+                    rs.edicts.isNotEmpty() -> "Runes 转账 ${rs.edicts.first().name} ×${rs.edicts.first().amount}"
+                    else -> "Runes 符文交易"
+                }
+            }
+            inspection.ordinals.isNotEmpty() -> {
+                val ord = inspection.ordinals.first()
+                val sizeStr = if (ord.imageWidth != null && ord.imageHeight != null) " (${ord.imageWidth}×${ord.imageHeight})" else ""
+                "Ordinals 铭刻 (Mint/Reveal) · ${ord.jsonKind ?: ord.contentType.substringBefore(';')}$sizeStr"
+            }
+            transferredAssets.isNotEmpty() -> {
+                val first = transferredAssets.first()
+                val prefix = if (uniqueInAddrs.size >= 2) "PSBT 市场成交（非 Mint）" else "已铭刻资产转移/交付（非 Mint）"
+                "$prefix · ${first.summary}"
+            }
+            inspection.otherOpReturns.isNotEmpty() -> "${inspection.otherOpReturns.first().protocol} · ${inspection.otherOpReturns.first().summary}"
+            uniqueInAddrs.size >= 2 -> "PSBT 多方交易（非 Mint）"
+            else -> "BTC 链上交易"
+        }
+    }
+
+    /**
+     * Ordinal Theory FIFO backward sat-offset tracer (pure Esplora, zero paid indexers).
+     * Walks spent dust/postage UTXOs (330..10,000 sats) up to maxHops back to their Reveal tx,
+     * matching exact envelope pointer offsets in multi-inscription batches!
+     */
+    internal fun traceTransferredAssets(
+        tx: JSONObject,
+        maxHops: Int = 8,
+        fetchTx: (String) -> JSONObject?
+    ): List<BtcTransferredAsset> {
+        val txid = tx.optString("txid").lowercase(Locale.ROOT)
+        val vins = tx.optJSONArray("vin") ?: return emptyList()
+        val vouts = tx.optJSONArray("vout") ?: return emptyList()
+
+        data class Candidate(val startTxid: String, val startVout: Int, val currentVout: Int, val recipient: String, val sats: Long)
+        val candidates = ArrayList<Candidate>()
+        var cumIn = 0L
+        for (vi in 0 until vins.length()) {
+            val vin = vins.optJSONObject(vi) ?: continue
+            val prev = vin.optJSONObject("prevout")
+            val vVal = prev?.optLong("value", 0L) ?: 0L
+            val sType = prev?.optString("scriptpubkey_type").orEmpty()
+            val prevTxid = vin.optString("txid").lowercase(Locale.ROOT)
+            val prevVout = vin.optInt("vout", 0)
+            if (candidates.size < 2 && prevTxid.matches(Regex("[0-9a-f]{64}")) &&
+                vVal in 330L..10_000L && sType in setOf("v1_p2tr", "v0_p2wsh", "v0_p2wpkh")
+            ) {
+                var outCum = 0L
+                var outIdx = -1
+                for (oi in 0 until vouts.length()) {
+                    val ov = vouts.optJSONObject(oi)?.optLong("value", 0L) ?: 0L
+                    if (cumIn >= outCum && cumIn < outCum + ov) {
+                        outIdx = oi
+                        break
+                    }
+                    outCum += ov
+                }
+                val resolvedOut = if (outIdx >= 0) outIdx else 0
+                val outObj = vouts.optJSONObject(resolvedOut)
+                candidates.add(
+                    Candidate(
+                        startTxid = prevTxid,
+                        startVout = prevVout,
+                        currentVout = resolvedOut,
+                        recipient = outObj?.optString("scriptpubkey_address").orEmpty(),
+                        sats = outObj?.optLong("value", vVal) ?: vVal
+                    )
+                )
+            }
+            cumIn += vVal
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val results = ArrayList<BtcTransferredAsset>()
+        val seenOrigin = HashSet<String>()
+        for (cand in candidates) {
+            var curTxid = cand.startTxid
+            var curVout = cand.startVout
+            var satOffset = 0L
+            val visited = hashSetOf(txid)
+
+            for (hop in 1..maxHops) {
+                if (!curTxid.matches(Regex("[0-9a-f]{64}")) || !visited.add(curTxid)) break
+                val anc = fetchTx(curTxid) ?: break
+                val ancVouts = anc.optJSONArray("vout") ?: break
+                val ancVins = anc.optJSONArray("vin") ?: break
+                val ancParsed = parseTxJson(anc, "trace", "")
+
+                var outOffset = satOffset
+                for (oi in 0 until minOf(curVout, ancVouts.length())) {
+                    outOffset += ancVouts.optJSONObject(oi)?.optLong("value", 0L) ?: 0L
+                }
+
+                // 1. Ancestor is an Ordinals Reveal! Match exact envelope by pointer sat-offset.
+                if (ancParsed.ordinals.isNotEmpty()) {
+                    var matchedIdx = ancParsed.ordinals.indexOfFirst { ins ->
+                        val ptr = ins.pointer ?: if (ancParsed.ordinals.indexOf(ins) == 0) 0L else null
+                        ptr == outOffset
+                    }
+                    if (matchedIdx < 0) {
+                        matchedIdx = if (ancParsed.ordinals.size == 1) 0 else minOf(curVout, ancParsed.ordinals.lastIndex)
+                    }
+                    val matched = ancParsed.ordinals[matchedIdx]
+                    val insId = "${curTxid}i$matchedIdx"
+                    if (seenOrigin.add(insId)) {
+                        val ctShort = matched.contentType.substringBefore(';').trim()
+                        val dimStr = if (matched.imageWidth != null && matched.imageHeight != null) " (${matched.imageWidth}×${matched.imageHeight})" else ""
+                        val txtStr = if (matched.imageBytes == null && !matched.textPreview.isNullOrBlank()) " · ${matched.textPreview.take(48)}" else ""
+                        val summary = matched.jsonKind ?: "$ctShort$dimStr$txtStr"
+                        results.add(
+                            BtcTransferredAsset(
+                                assetType = "ordinals",
+                                inscriptionId = insId,
+                                originTxid = curTxid,
+                                originBlockHeight = ancParsed.blockHeight,
+                                hops = hop,
+                                voutIndex = cand.currentVout,
+                                recipient = cand.recipient,
+                                sats = cand.sats,
+                                summary = summary,
+                                ordinals = matched
+                            )
+                        )
+                    }
+                    break
+                }
+
+                // 2. Hop 1..2 ancestor carried Alkanes / Runes OP_RETURN
+                if (hop <= 2) {
+                    if (ancParsed.protostones.isNotEmpty()) {
+                        results.add(
+                            BtcTransferredAsset(
+                                assetType = "alkanes",
+                                inscriptionId = null,
+                                originTxid = curTxid,
+                                originBlockHeight = ancParsed.blockHeight,
+                                hops = hop,
+                                voutIndex = cand.currentVout,
+                                recipient = cand.recipient,
+                                sats = cand.sats,
+                                summary = ancParsed.protostones.joinToString(" → ") { it.summary }.ifBlank { "Alkanes 资产" },
+                                ordinals = null
+                            )
+                        )
+                        break
+                    }
+                    val rs = ancParsed.runestone
+                    if (rs != null && !rs.cenotaph) {
+                        val rsSummary = when {
+                            rs.mint != null -> "Mint ${rs.mint.name} (${rs.mint.id})"
+                            rs.etching != null -> "Etch ${rs.etching.name}"
+                            rs.edicts.isNotEmpty() -> "Runes ${rs.edicts.first().name} ×${rs.edicts.first().amount}"
+                            else -> "Runes 资产"
+                        }
+                        results.add(
+                            BtcTransferredAsset(
+                                assetType = "runes",
+                                inscriptionId = null,
+                                originTxid = curTxid,
+                                originBlockHeight = ancParsed.blockHeight,
+                                hops = hop,
+                                voutIndex = cand.currentVout,
+                                recipient = cand.recipient,
+                                sats = cand.sats,
+                                summary = rsSummary,
+                                ordinals = null
+                            )
+                        )
+                        break
+                    }
+                }
+
+                // 3. Step backward via Ordinal Theory FIFO input mapping
+                var inCum = 0L
+                var stepped = false
+                for (vi in 0 until ancVins.length()) {
+                    val pv = ancVins.optJSONObject(vi) ?: continue
+                    val pval = pv.optJSONObject("prevout")?.optLong("value", 0L) ?: 0L
+                    if (outOffset >= inCum && outOffset < inCum + pval) {
+                        satOffset = outOffset - inCum
+                        curTxid = pv.optString("txid").lowercase(Locale.ROOT)
+                        curVout = pv.optInt("vout", 0)
+                        stepped = true
+                        break
+                    }
+                    inCum += pval
+                }
+                if (!stepped) break
+            }
+        }
+        return results
     }
 
     internal fun parseTxJson(tx: JSONObject, mirrorName: String, actorAddress: String = ""): BtcInspection {
@@ -716,6 +953,7 @@ object BtcForensicInspector {
             pos = maxOf(nextPos, found + marker.size)
 
             var contentType = "application/octet-stream"
+            var pointer: Long? = null
             var encoding: String? = null
             var parent: String? = null
             var delegate: String? = null
@@ -739,6 +977,13 @@ object BtcForensicInspector {
                 val value = if (idx < pushes.size) pushes[idx++].second else ByteArray(0)
                 when (tag) {
                     1 -> contentType = String(value, StandardCharsets.UTF_8).trim().ifEmpty { contentType }
+                    2 -> {
+                        var ptr = 0L
+                        for (b in 0 until minOf(value.size, 7)) {
+                            ptr = ptr or ((value[b].toLong() and 0xffL) shl (b * 8))
+                        }
+                        pointer = ptr
+                    }
                     3 -> parent = formatInscriptionId(value)
                     7 -> metaprotocol = String(value, StandardCharsets.UTF_8).trim().ifEmpty { null }
                     9 -> encoding = String(value, StandardCharsets.UTF_8).trim().ifEmpty { null }
@@ -791,7 +1036,8 @@ object BtcForensicInspector {
                     imageHeight = imgH,
                     imageBytes = imgBytes,
                     textPreview = textPreview,
-                    jsonKind = jsonKind
+                    jsonKind = jsonKind,
+                    pointer = pointer
                 )
             )
         }

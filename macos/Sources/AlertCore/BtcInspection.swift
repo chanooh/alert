@@ -79,6 +79,20 @@ public struct BtcTxInspection: Codable, Equatable, Sendable {
         public let imageBase64: String?
     }
 
+    public struct TransferredAsset: Codable, Equatable, Sendable, Identifiable {
+        public var id: String { inscriptionId ?? "\(originTxid):\(voutIndex)" }
+        public let assetType: String
+        public let inscriptionId: String?
+        public let originTxid: String
+        public let originBlockHeight: Int?
+        public let hops: Int
+        public let voutIndex: Int
+        public let recipient: String
+        public let sats: Int
+        public let summary: String
+        public let inscription: Inscription?
+    }
+
     public struct OpReturn: Codable, Equatable, Sendable, Hashable {
         public let protocolName: String
         public let summary: String
@@ -165,6 +179,7 @@ public struct BtcTxInspection: Codable, Equatable, Sendable {
     public let alkanesSteps: [AlkaneStep]
     public let runestone: Runestone?
     public let inscriptions: [Inscription]
+    public let transferredAssets: [TransferredAsset]?
     public let opReturns: [OpReturn]
     public let witnessInfo: WitnessInfo
     public let lineage: Lineage?

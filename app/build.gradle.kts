@@ -26,8 +26,8 @@ android {
         applicationId = "dev.chanooh.alert"
         minSdk = 28
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.6.10"
+        versionCode = 25
+        versionName = "0.6.11"
     }
 
     if (hasReleaseSigning) {

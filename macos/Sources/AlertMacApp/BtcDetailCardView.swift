@@ -45,6 +45,9 @@ struct BtcDetailCardView: View {
                 if !info.inscriptions.isEmpty {
                     inscriptionsSection(info.inscriptions)
                 }
+                if let transferred = info.transferredAssets, !transferred.isEmpty {
+                    transferredAssetsSection(transferred)
+                }
                 if !info.opReturns.isEmpty, info.alkanesSteps.isEmpty, info.runestone == nil {
                     opReturnSection(info.opReturns)
                 }
@@ -438,9 +441,106 @@ struct BtcDetailCardView: View {
                         }
                     }
                 }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.teal.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+        }
+    }
+
+    // MARK: - Transferred Assets (Ordinal Theory FIFO multi-hop provenance)
+
+    private func transferredAssetsSection(_ list: [BtcTxInspection.TransferredAsset]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("追溯到的链上资产（非 Mint · 原铭刻溯源）", icon: "sparkles.rectangle.stack", tint: .indigo)
+            ForEach(list) { asset in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 12) {
+                        if let b64 = asset.inscription?.imageBase64,
+                           let data = Data(base64Encoded: b64),
+                           let nsImg = NSImage(data: data) {
+                            Image(nsImage: nsImg)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 84, height: 84)
+                                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Color.indigo.opacity(0.45), lineWidth: 1)
+                                )
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Text("追溯 \(asset.hops) 跳")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.14), in: Capsule())
+                                if let h = asset.originBlockHeight {
+                                    Text("原铭刻 #\(h)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("vout #\(asset.voutIndex) · \(asset.sats) sats")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(asset.summary)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .textSelection(.enabled)
+                            if let insId = asset.inscriptionId {
+                                HStack(spacing: 6) {
+                                    Text("Inscription: \(insId.prefix(16))…\(insId.suffix(8))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                    Button {
+                                        onCopyText("Inscription ID", insId)
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.system(size: 10))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            if let pretty = asset.inscription?.jsonPretty ?? asset.inscription?.textPreview {
+                                Text(pretty)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            if !asset.recipient.isEmpty {
+                                Text("接收方: \(asset.recipient)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                            Button {
+                                drillTxHash = asset.originTxid
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.uturn.left.circle")
+                                        .font(.system(size: 11))
+                                    Text("穿透查看原铭刻交易 (\(asset.originTxid.prefix(10))…)")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(.indigo)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.teal.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(Color.indigo.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.indigo.opacity(0.22), lineWidth: 1)
+                )
             }
         }
     }
