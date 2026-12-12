@@ -229,4 +229,50 @@ class AlertSummaryDigestTest {
         assertTrue(clusterDigest.protocolLabel.isEmpty())
         assertTrue(clusterDigest.reasonNote.contains("免费新合约"))
     }
+
+    @Test
+    fun parsesBtcAlertAndEstimatedOutflow() {
+        val btcTx = "d08c612f20068e867c56b723656925c5d4c55b5fd4b2390b30f991562f81b8aa"
+        val btcWallet = "bc1pwallet00000000000000000000000000000000000000000000000000"
+        val btcItem = AlertHistoryItem(
+            id = "btc-1",
+            level = AlertLevel.WARNING,
+            title = "WalletMonitor · Alkanes 外盘买入",
+            message = """
+                BTC · swap · 已确认
+                Alpha
+                付款钱包 $btcWallet
+                资产 alkanes:4:8888
+                花费 0.003 BTC
+                收到 32.78 4:8888
+                https://mempool.space/tx/$btcTx
+            """.trimIndent(),
+            createdAt = 9000L,
+            acknowledged = true
+        )
+        val btcDigest = AlertSummaryDigest.parse(btcItem)
+        assertTrue(btcDigest.isBtc)
+        assertEquals(btcTx, btcDigest.txHash)
+        assertEquals("alkanes:4:8888", btcDigest.tokenAddress)
+        assertEquals("https://mempool.space/tx/$btcTx", btcDigest.txExplorerUrl)
+        assertEquals("https://mempool.space/address/$btcWallet", btcDigest.walletExplorerUrl)
+        assertTrue(btcDigest.dexScreenerUrl.isEmpty())
+
+        val estOutItem = AlertHistoryItem(
+            id = "est-out-1",
+            level = AlertLevel.WARNING,
+            title = "WalletMonitor · 外盘买入",
+            message = """
+                BSC · swap · 已确认
+                Alpha
+                支出 ~0.3 BNB（未扣退款）
+                收到 524.16 FIST
+            """.trimIndent(),
+            createdAt = 9100L,
+            acknowledged = true
+        )
+        val estOutDigest = AlertSummaryDigest.parse(estOutItem)
+        assertTrue(estOutDigest.outLeg?.isEstimated == true)
+        assertEquals("~0.3 BNB", estOutDigest.outLeg?.displayText)
+    }
 }

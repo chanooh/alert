@@ -113,17 +113,22 @@ data class AlertSummaryDigest(
     val inLeg: AlertFlowLeg?,
     val reasonNote: String
 ) {
+    val isBtc: Boolean
+        get() = chainDisplayName.equals("BTC", ignoreCase = true)
+
     val tokenExplorerUrl: String
-        get() = EvmChainAssets.explorerTokenUrl(chainId, tokenAddress)
+        get() = if (isBtc) "" else EvmChainAssets.explorerTokenUrl(chainId, tokenAddress)
 
     val walletExplorerUrl: String
-        get() = EvmChainAssets.explorerAddressUrl(chainId, payerWallet)
+        get() = if (isBtc && payerWallet.isNotBlank()) "https://mempool.space/address/$payerWallet"
+        else EvmChainAssets.explorerAddressUrl(chainId, payerWallet)
 
     val targetExplorerUrl: String
-        get() = EvmChainAssets.explorerAddressUrl(chainId, targetContract)
+        get() = if (isBtc && targetContract.isNotBlank()) "https://mempool.space/address/$targetContract"
+        else EvmChainAssets.explorerAddressUrl(chainId, targetContract)
 
     val dexScreenerUrl: String
-        get() = EvmChainAssets.dexScreenerUrl(chainId, tokenAddress)
+        get() = if (isBtc) "" else EvmChainAssets.dexScreenerUrl(chainId, tokenAddress)
 
     val flowOneLiner: String?
         get() {
@@ -180,9 +185,12 @@ data class AlertSummaryDigest(
         )
         private val protocolMarkers = listOf(
             "dex", "four.meme", "openfour", "flap", "rh.fun", "ascii env", "seaport", "pump", "jupiter", "orca",
-            "layerzero", "wormhole", "relay", "across", "cctp", "portal", "inbox", "uniswap", "pancake"
+            "layerzero", "wormhole", "relay", "across", "cctp", "portal", "inbox", "uniswap", "pancake",
+            "alkanes", "runes", "ordinals", "ord dropz", "shord", "crc-20", "satflow", "psbt", "brc-20", "qbrc-20"
         )
-        private val caRegex = Regex("(?im)^(?:CA|Token CA|资产|代币合约)\\s*[:：]?\\s*(0x[0-9a-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\\b")
+        private val caRegex = Regex("(?im)^(?:CA|Token CA|资产|代币合约)\\s*[:：]?\\s*(0x[0-9a-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44}|(?:alkanes|rune|rune-etch|ord|commit|protocol):\\S+)\\b")
+        private val btcTxUrlRegex = Regex("(?i)https?://(?:mempool\\.space|blockstream\\.info|ordiscan\\.com|ordpool\\.space)/(?:tx|btc/tx)/([0-9a-f]{64})\\b")
+        private val rawBtcTxRegex = Regex("(?m)^([0-9a-f]{64})$", RegexOption.IGNORE_CASE)
 
         fun foldInboxItems(items: List<AlertHistoryItem>): List<InboxDisplayEntry> {
             val entries = ArrayList<InboxDisplayEntry>(items.size)
@@ -248,12 +256,20 @@ data class AlertSummaryDigest(
             var nftTokenId = ""
 
             fun parseAmountSymbol(text: String, assetAddress: String = ""): AlertFlowLeg? {
-                val parts = text.trim().split(Regex("\\s+"))
+                val clean = text
+                    .replace("（未扣退款）", "")
+                    .replace("（不扣退款）", "")
+                    .trim()
+                val parts = clean.split(Regex("\\s+"))
                 if (parts.size < 2) return null
+                val rawAmt = parts[0]
+                val isEst = rawAmt.startsWith("~")
+                val amtStr = rawAmt.removePrefix("~")
                 return AlertFlowLeg(
-                    amountText = AlertAmountFormatter.compactDecimal(parts[0]),
+                    amountText = AlertAmountFormatter.compactDecimal(amtStr),
                     symbol = parts[1],
-                    assetAddress = assetAddress
+                    assetAddress = assetAddress,
+                    isEstimated = isEst
                 )
             }
 
@@ -269,7 +285,10 @@ data class AlertSummaryDigest(
                         if (parts.size > 1) methodSelector = parts[1].trim()
                     }
                     line.startsWith("随交易发送 ") -> {
-                        val clean = line.removePrefix("随交易发送 ").replace("（不扣退款）", "").trim()
+                        val clean = line.removePrefix("随交易发送 ")
+                            .replace("（未扣退款）", "")
+                            .replace("（不扣退款）", "")
+                            .trim()
                         val tokens = clean.split(Regex("\\s+"))
                         if (tokens.isNotEmpty()) {
                             nativeSentCompact = AlertAmountFormatter.compactDecimal(tokens[0])
@@ -292,11 +311,17 @@ data class AlertSummaryDigest(
                     line.startsWith("花费 ") -> {
                         if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("花费 "))
                     }
+                    line.startsWith("支出 ") -> {
+                        if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("支出 "))
+                    }
                     line.startsWith("估计流出 ") -> {
                         if (parsedSpentLeg == null) parsedSpentLeg = parseAmountSymbol(line.removePrefix("估计流出 "))?.copy(isEstimated = true)
                     }
                     line.startsWith("实收 ") -> {
                         if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("实收 "))
+                    }
+                    line.startsWith("收到 ") -> {
+                        if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("收到 "))
                     }
                     line.startsWith("估计流入 ") -> {
                         if (parsedReceivedLeg == null) parsedReceivedLeg = parseAmountSymbol(line.removePrefix("估计流入 "))?.copy(isEstimated = true)
@@ -376,13 +401,20 @@ data class AlertSummaryDigest(
                 }
             }
 
+            val isBtcHeader = headerChainRaw.equals("btc", ignoreCase = true) ||
+                item.message.contains("mempool.space/tx/", ignoreCase = true)
             val txHash = item.trade?.txHash?.takeIf { it.isNotBlank() }
                 ?: entities.firstOrNull { it.kind == ExtractedEntityKind.EVM_TX || it.kind == ExtractedEntityKind.SOLANA_TX }?.value
+                ?: btcTxUrlRegex.find(item.message)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+                ?: (if (isBtcHeader) rawBtcTxRegex.find(item.message)?.groupValues?.get(1)?.lowercase(Locale.ROOT) else null)
                 ?: ""
             val tokenAddress = item.trade?.token?.takeIf { it.isNotBlank() }
                 ?: caRegex.find(item.message)?.groupValues?.get(1)
                 ?: ""
-            val txExplorerUrl = directExplorerUrl.ifEmpty { EvmChainAssets.explorerTxUrl(chainId, txHash) }
+            val txExplorerUrl = directExplorerUrl.ifEmpty {
+                if (isBtcHeader && txHash.matches(Regex("[0-9a-f]{64}", RegexOption.IGNORE_CASE))) "https://mempool.space/tx/$txHash"
+                else EvmChainAssets.explorerTxUrl(chainId, txHash)
+            }
             val legTokenSymbol = listOfNotNull(parsedReceivedLeg, parsedSpentLeg)
                 .firstOrNull { leg ->
                     tokenAddress.isNotEmpty() &&
@@ -427,13 +459,14 @@ data class AlertSummaryDigest(
                 else -> Unit
             }
 
+            val finalChainDisplayName = chainDisplayName.ifEmpty { if (isBtcHeader) "BTC" else "" }
             return AlertSummaryDigest(
                 isWalletMonitorAlert = isWm,
                 actionKind = actionKind,
                 isNftMint = isNftMint,
                 nftTokenId = nftTokenId,
                 chainId = chainId,
-                chainDisplayName = chainDisplayName,
+                chainDisplayName = finalChainDisplayName,
                 protocolLabel = protocolLabel,
                 groups = groups,
                 payerWallet = payerWallet,

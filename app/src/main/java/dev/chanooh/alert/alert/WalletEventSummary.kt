@@ -43,13 +43,19 @@ internal fun walletEventSummary(event: JSONObject): String? {
             return@mapNotNull if (asset.isNotBlank()) asset else "$digits 原子单位"
         }
         val amount = AlertAmountFormatter.compactBigDecimal(BigDecimal(BigInteger(digits), decimal))
-        val estimated = direction == "in" && leg.optString("asset") == "native" && event.optString("confidence") in setOf(
+        val confidence = event.optString("confidence")
+        val reason = event.optString("reason")
+        val estimatedIn = direction == "in" && leg.optString("asset") == "native" && confidence in setOf(
             "swap-log+token-outflow+unwrap", "v4-swap+token-outflow",
             "okx-v3-receiver+swap+token-flow+unwrap", "okx-order+token-flow+unwrap",
             "router-swap+wallet-flow+unwrap", "router-swap+wallet-flow+wrapped-burn",
             "lifi-swap+wallet-flow+native-estimated"
         )
-        "${if (estimated) "~" else ""}$amount $asset".trim()
+        val estimatedOut = direction == "out" && leg.optString("asset") == "native" && (
+            confidence in setOf("lifi-swap+wallet-flow+native-estimated", "dbc-swap+mint-account+asset-flow") ||
+                reason.contains("估计流出") || reason.contains("未扣退款") || reason.contains("可能包含费用")
+        )
+        "${if (estimatedIn || estimatedOut) "~" else ""}$amount $asset".trim()
     }
     val out = legs("out").joinToString(" + ")
     val incoming = legs("in").joinToString(" + ")

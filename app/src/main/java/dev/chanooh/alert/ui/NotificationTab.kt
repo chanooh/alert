@@ -31,20 +31,24 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Tag
@@ -53,6 +57,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -71,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,8 +103,12 @@ import dev.chanooh.alert.alert.InboxDisplayEntry
 import dev.chanooh.alert.alert.InboxFilter
 import dev.chanooh.alert.alert.matchesCleanupPreset
 import dev.chanooh.alert.settings.AppSettings
+import dev.chanooh.alert.trade.BtcInspection
+import dev.chanooh.alert.trade.TradeAnalysis
+import dev.chanooh.alert.trade.TradeDesk
 import dev.chanooh.alert.trade.TradeInput
 import dev.chanooh.alert.ui.theme.LocalAlertColors
+import kotlinx.coroutines.launch
 
 internal fun actionTint(kind: AlertActionBadgeKind, fallback: Color): Color = when (kind) {
     AlertActionBadgeKind.OUTER_BUY -> Color(0xFF16A34A)
@@ -522,7 +532,7 @@ private fun AlertHistoryCard(
     val entities = remember(item.id, item.message) {
         if (digest.isWalletMonitorAlert) emptyList() else AlertTextParser.extractEntities(item.message)
     }
-    val canTrade = remember(item.id, item.message, item.trade) { TradeInput.alert(item) != null }
+    val canTrade = remember(item.id, item.message, item.trade, digest.isBtc) { !digest.isBtc && TradeInput.alert(item) != null }
     val relativeTime = remember(item.createdAt, nowMillis / 30_000L) {
         AlertTextParser.formatRelativeTime(item.createdAt, nowMillis)
     }
@@ -654,7 +664,7 @@ private fun AlertHistoryCard(
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = if (entry.hasUnread) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             } else {
@@ -685,13 +695,15 @@ private fun AlertHistoryCard(
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (digest.reasonNote.isNotEmpty()) {
-                                    SoftTagPill(
-                                        text = digest.reasonNote.take(18),
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            }
+                            if (digest.reasonNote.isNotEmpty()) {
+                                Text(
+                                    text = digest.reasonNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -944,8 +956,9 @@ private fun EmptyInboxState(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun AlertDetailSheet(
+internal fun AlertDetailSheet(
     item: AlertHistoryItem,
+    tradeDesk: TradeDesk,
     foldedSiblings: List<AlertHistoryItem> = emptyList(),
     nowMillis: Long = System.currentTimeMillis(),
     onDismiss: () -> Unit,
@@ -963,9 +976,48 @@ fun AlertDetailSheet(
     val entities = remember(item.id, item.message) { AlertTextParser.extractEntities(item.message) }
     val isHero = digest.isWalletMonitorAlert || digest.actionKind != AlertActionBadgeKind.GENERIC
     val tint = actionTint(digest.actionKind, visual.accent)
+    val evmInput = remember(item.id, item.message, item.trade, digest.isBtc) {
+        if (digest.isBtc) null else TradeInput.alert(item)
+    }
+    val canInspectBtc = digest.isBtc && digest.txHash.isNotBlank()
+    val canInspectEvm = evmInput != null && (evmInput.tx.isNotBlank() || evmInput.token.isNotBlank())
+
     var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
     var showRawDetails by remember(item.id) { mutableStateOf(!isHero) }
     var showFoldedList by remember(item.id) { mutableStateOf(false) }
+
+    // Inline inspection state (stays right inside the notification panel, never jumps tabs)
+    val inspectScope = rememberCoroutineScope()
+    var inspecting by remember(item.id) { mutableStateOf(false) }
+    var inspectError by remember(item.id) { mutableStateOf<String?>(null) }
+    var evmAnalysis by remember(item.id) { mutableStateOf<TradeAnalysis?>(null) }
+    var btcInspection by remember(item.id) { mutableStateOf<BtcInspection?>(null) }
+    var activeBtcTxid by remember(item.id, digest.txHash) { mutableStateOf(digest.txHash) }
+
+    fun triggerEvmInspect(forceRefresh: Boolean) {
+        val input = evmInput ?: return
+        inspectScope.launch {
+            inspecting = true
+            inspectError = null
+            tradeDesk.inspectEvmForPanel(input, forceRefresh = forceRefresh)
+                .onSuccess { evmAnalysis = it }
+                .onFailure { inspectError = it.message ?: "EVM 链上解析失败" }
+            inspecting = false
+        }
+    }
+
+    fun triggerBtcInspect(targetTxid: String, forceRefresh: Boolean) {
+        if (targetTxid.isBlank()) return
+        inspectScope.launch {
+            activeBtcTxid = targetTxid
+            inspecting = true
+            inspectError = null
+            tradeDesk.inspectBtcForPanel(targetTxid, digest.payerWallet, forceRefresh = forceRefresh)
+                .onSuccess { btcInspection = it }
+                .onFailure { inspectError = it.message ?: "BTC 本地解析失败" }
+            inspecting = false
+        }
+    }
 
     val linkifiedMessage = remember(item.message, colors.info) {
         buildLinkifiedText(
@@ -1003,55 +1055,22 @@ fun AlertDetailSheet(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Row 1: Action + Chain + Protocol + Compact Icon Bar
+                        // Row 1: Dedicated utility bar (time on left, icon actions on right) so badges never collide
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            FlowRow(
+                            Text(
+                                text = AlertTextParser.formatRelativeTime(item.createdAt, nowMillis) +
+                                    " · " + AlertTextParser.formatFullTime(item.createdAt),
                                 modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                ActionPill(label = digest.actionKind.label, tint = tint)
-                                if (digest.chainDisplayName.isNotEmpty()) {
-                                    SoftTagPill(
-                                        text = digest.chainDisplayName,
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                                if (digest.tokenSymbol.isNotEmpty()) {
-                                    val assetLabel = if (digest.isNftMint && digest.nftTokenId.isNotEmpty()) {
-                                        "${digest.tokenSymbol} #${digest.nftTokenId}"
-                                    } else {
-                                        digest.tokenSymbol
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = tint.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
-                                    ) {
-                                        Text(
-                                            text = assetLabel,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (digest.protocolLabel.isNotEmpty()) {
-                                    SoftTagPill(
-                                        text = digest.protocolLabel,
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (digest.txExplorerUrl.isNotEmpty()) {
                                     CompactIconBox(Icons.Rounded.OpenInNew, "浏览器查看交易") {
@@ -1069,105 +1088,306 @@ fun AlertDetailSheet(
                             }
                         }
 
-                        // Row 2: Groups + Time
-                        Row(
+                        // Row 2: Full-width Action + Chain + Asset + Protocol + Groups badges
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            FlowRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                digest.groups.forEach { group ->
-                                    SoftTagPill(
-                                        text = group,
-                                        containerColor = tint.copy(alpha = 0.14f),
-                                        contentColor = tint
+                            ActionPill(label = digest.actionKind.label, tint = tint)
+                            if (digest.chainDisplayName.isNotEmpty()) {
+                                SoftTagPill(
+                                    text = digest.chainDisplayName,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            if (digest.tokenSymbol.isNotEmpty()) {
+                                val assetLabel = if (digest.isNftMint && digest.nftTokenId.isNotEmpty()) {
+                                    "${digest.tokenSymbol} #${digest.nftTokenId}"
+                                } else {
+                                    digest.tokenSymbol
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = tint.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        text = assetLabel,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            Text(
-                                text = AlertTextParser.formatRelativeTime(item.createdAt, nowMillis),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (digest.protocolLabel.isNotEmpty()) {
+                                SoftTagPill(
+                                    text = digest.protocolLabel,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            digest.groups.forEach { group ->
+                                SoftTagPill(
+                                    text = group,
+                                    containerColor = tint.copy(alpha = 0.14f),
+                                    contentColor = tint
+                                )
+                            }
                         }
 
-                        // Row 3: Prominent Asset Flow Hero Banner
+                        // Row 3: Adaptive Asset Flow Hero Banner (stacks vertically when long to avoid overlap/clipping)
                         if (digest.outLeg != null || digest.inLeg != null) {
+                            val outLen = digest.outLeg?.displayText?.length ?: 0
+                            val inLen = digest.inLeg?.displayText?.length ?: 0
+                            val stackVertically = outLen > 14 || inLen > 14
+                            val inFallback = if (digest.destinationChain.isNotEmpty()) "跨链 → ${digest.destinationChain}" else "目标资产"
+                            val outAccent = if (digest.actionKind == AlertActionBadgeKind.OUTER_SELL) tint
+                            else MaterialTheme.colorScheme.onSurface
+
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
                                 color = tint.copy(alpha = 0.09f),
                                 border = BorderStroke(1.dp, tint.copy(alpha = 0.28f))
                             ) {
+                                if (stackVertically) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        HeroFlowLegView(
+                                            leg = digest.outLeg,
+                                            fallback = "流出",
+                                            accent = outAccent,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDownward,
+                                            contentDescription = null,
+                                            tint = tint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        HeroFlowLegView(
+                                            leg = digest.inLeg,
+                                            fallback = inFallback,
+                                            accent = tint,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        HeroFlowLegView(
+                                            leg = digest.outLeg,
+                                            fallback = "流出",
+                                            accent = outAccent,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                            contentDescription = null,
+                                            tint = tint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        HeroFlowLegView(
+                                            leg = digest.inLeg,
+                                            fallback = inFallback,
+                                            accent = tint,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Row 4: Inline Parse CTA (renders right here without jumping to TradeTab!) + optional EVM trade shortcut
+                        if (canInspectBtc) {
+                            Button(
+                                onClick = {
+                                    triggerBtcInspect(
+                                        targetTxid = activeBtcTxid.ifBlank { digest.txHash },
+                                        forceRefresh = btcInspection != null
+                                    )
+                                },
+                                enabled = !inspecting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                                shape = RoundedCornerShape(13.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C))
+                            ) {
+                                if (inspecting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("正在本地深度解析 BTC…", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(
+                                        imageVector = if (btcInspection == null) Icons.Rounded.ManageSearch else Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (btcInspection == null) "本地深度解析 BTC（Alkanes / Runes / 铭文）" else "重新解析 BTC 交易",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (btcInspection == null) {
+                                BtcQuickLinksRow(
+                                    txid = digest.txHash,
+                                    onOpenUrl = { url ->
+                                        if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                    }
+                                )
+                            }
+                        } else if (canInspectEvm) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = { triggerEvmInspect(forceRefresh = evmAnalysis != null) },
+                                    enabled = !inspecting,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp),
+                                    shape = RoundedCornerShape(13.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = tint)
+                                ) {
+                                    if (inspecting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("解析中…", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (evmAnalysis == null) Icons.Rounded.ManageSearch else Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (evmAnalysis == null) "链上解析详情" else "刷新解析",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (onOpenTrade != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenTrade,
+                                        modifier = Modifier.height(46.dp),
+                                        shape = RoundedCornerShape(13.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(17.dp), tint = tint)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "去交易",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tint
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inline Inspection Error Banner
+                        inspectError?.let { err ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    HeroFlowLegView(
-                                        leg = digest.outLeg,
-                                        fallback = "流出",
-                                        accent = if (digest.actionKind == AlertActionBadgeKind.OUTER_SELL) tint
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                        contentDescription = null,
-                                        tint = tint,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    HeroFlowLegView(
-                                        leg = digest.inLeg,
-                                        fallback = if (digest.destinationChain.isNotEmpty()) "跨链 → ${digest.destinationChain}" else "目标资产",
-                                        accent = tint,
-                                        modifier = Modifier.weight(1f)
+                                    Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        text = err,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                 }
                             }
                         }
 
-                        // Row 4: 1-tap Primary Trade CTA (Thumb-friendly)
-                        if (onOpenTrade != null) {
-                            Button(
-                                onClick = onOpenTrade,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(13.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = tint)
-                            ) {
-                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(19.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = when (digest.actionKind) {
-                                        AlertActionBadgeKind.OUTER_SELL -> "闪电交易 · 解析与卖出"
-                                        AlertActionBadgeKind.INNER_BUY, AlertActionBadgeKind.LAUNCH_BUY,
-                                        AlertActionBadgeKind.CURVE_CANDIDATE -> "闪电交易 · 内盘解析与买入"
-                                        else -> "闪电交易 · 解析与买卖"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                        // Inline Parsed Result Card (right inside this panel, zero tab jump!)
+                        btcInspection?.let { btc ->
+                            InlineBtcInspectionCard(
+                                inspection = btc,
+                                originalTxid = digest.txHash,
+                                onDrillTx = { nextTx -> triggerBtcInspect(nextTx, forceRefresh = false) },
+                                onCopy = { label, text ->
+                                    if (copyToClipboard(context, label, text)) onFeedback("已复制 $label")
+                                },
+                                onOpenUrl = { url ->
+                                    if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                }
+                            )
+                        }
+                        evmAnalysis?.let { analysis ->
+                            InlineEvmInspectionCard(
+                                analysis = analysis,
+                                onCopy = { label, text ->
+                                    if (copyToClipboard(context, label, text)) onFeedback("已复制 $label")
+                                },
+                                onOpenUrl = { url ->
+                                    if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
+                                }
+                            )
                         }
 
-                        // Row 5: Compact Identity Rows (Token CA / Payer Wallet / Target Contract)
+                        // Row 5: Compact Identity Rows (Token CA / BTC Asset / Payer Wallet / Target Contract)
                         if (digest.tokenAddress.isNotEmpty()) {
+                            val tokenRowTitle = when {
+                                digest.isBtc && digest.tokenSymbol.isNotEmpty() -> "BTC 资产 · ${digest.tokenSymbol}"
+                                digest.isBtc -> "BTC 资产"
+                                digest.tokenSymbol.isNotEmpty() -> "代币 CA · ${digest.tokenSymbol}"
+                                else -> "代币 CA"
+                            }
                             IdentityActionStrip(
-                                title = if (digest.tokenSymbol.isNotEmpty()) "代币 CA · ${digest.tokenSymbol}" else "代币 CA",
+                                title = tokenRowTitle,
                                 address = digest.tokenAddress,
                                 highlightTint = tint,
                                 explorerUrl = digest.tokenExplorerUrl,
                                 dexScreenerUrl = digest.dexScreenerUrl,
+                                abbreviateAddress = !digest.isBtc || digest.tokenAddress.length > 28,
                                 onCopy = {
-                                    if (copyToClipboard(context, "代币 CA", digest.tokenAddress)) onFeedback("已复制代币 CA")
+                                    if (copyToClipboard(context, if (digest.isBtc) "BTC 资产" else "代币 CA", digest.tokenAddress)) {
+                                        onFeedback(if (digest.isBtc) "已复制 BTC 资产" else "已复制代币 CA")
+                                    }
                                 },
                                 onOpenUrl = { url ->
                                     if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
@@ -1176,13 +1396,13 @@ fun AlertDetailSheet(
                         }
                         if (digest.payerWallet.isNotEmpty()) {
                             IdentityActionStrip(
-                                title = "付款钱包",
+                                title = if (digest.isBtc) "监控钱包" else "付款钱包",
                                 address = digest.payerWallet,
                                 highlightTint = null,
                                 explorerUrl = digest.walletExplorerUrl,
                                 dexScreenerUrl = "",
                                 onCopy = {
-                                    if (copyToClipboard(context, "付款钱包", digest.payerWallet)) onFeedback("已复制付款钱包")
+                                    if (copyToClipboard(context, "钱包地址", digest.payerWallet)) onFeedback("已复制钱包地址")
                                 },
                                 onOpenUrl = { url ->
                                     if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接")
@@ -1247,6 +1467,51 @@ fun AlertDetailSheet(
                 }
                 Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(AlertTextParser.formatFullTime(item.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (canInspectBtc || canInspectEvm) {
+                    Button(
+                        onClick = {
+                            if (canInspectBtc) {
+                                triggerBtcInspect(activeBtcTxid.ifBlank { digest.txHash }, forceRefresh = btcInspection != null)
+                            } else {
+                                triggerEvmInspect(forceRefresh = evmAnalysis != null)
+                            }
+                        },
+                        enabled = !inspecting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (inspecting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text("解析中…", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.ManageSearch, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (canInspectBtc) "本地深度解析 BTC" else "链上解析详情", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    inspectError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    btcInspection?.let { btc ->
+                        InlineBtcInspectionCard(
+                            inspection = btc,
+                            originalTxid = digest.txHash,
+                            onDrillTx = { nextTx -> triggerBtcInspect(nextTx, forceRefresh = false) },
+                            onCopy = { label, text -> if (copyToClipboard(context, label, text)) onFeedback("已复制 $label") },
+                            onOpenUrl = { url -> if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接") }
+                        )
+                    }
+                    evmAnalysis?.let { analysis ->
+                        InlineEvmInspectionCard(
+                            analysis = analysis,
+                            onCopy = { label, text -> if (copyToClipboard(context, label, text)) onFeedback("已复制 $label") },
+                            onOpenUrl = { url -> if (!openUrlInBrowser(context, url)) onFeedback("无法打开链接") }
+                        )
+                    }
+                }
             }
 
             // Folded Group Card (if multiple repeated mints / paid-contract calls folded together)
@@ -1482,7 +1747,7 @@ private fun HeroFlowLegView(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold,
                     color = accent,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1491,14 +1756,16 @@ private fun HeroFlowLegView(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = if (leg.amountText.isEmpty()) accent else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         } else {
             Text(
                 text = fallback,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1511,6 +1778,7 @@ private fun IdentityActionStrip(
     highlightTint: Color?,
     explorerUrl: String,
     dexScreenerUrl: String,
+    abbreviateAddress: Boolean = true,
     onCopy: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
@@ -1536,18 +1804,19 @@ private fun IdentityActionStrip(
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (highlightTint != null) FontWeight.Bold else FontWeight.Medium,
                     color = highlightTint ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = AlertTextParser.abbreviate(address, 8, 6),
+                    text = if (abbreviateAddress) AlertTextParser.abbreviate(address, 8, 6) else address,
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(Modifier.width(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 CompactIconBox(Icons.Rounded.ContentCopy, "复制", onClick = onCopy)
                 if (explorerUrl.isNotEmpty()) {

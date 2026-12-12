@@ -94,6 +94,9 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
     private val analyses = object : LinkedHashMap<TradeInput, Pair<Long, TradeAnalysis>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<TradeInput, Pair<Long, TradeAnalysis>>?) = size > 32
     }
+    private val btcInspections = object : LinkedHashMap<String, Pair<Long, BtcInspection>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Pair<Long, BtcInspection>>?) = size > 32
+    }
     private val stateInternal = MutableStateFlow(DeskState(configured = vault.isConfigured(), chains = storage.chains(), orders = storage.all(),
         unlimited = storage.tradeFlag("unlimited"), preApprove = storage.tradeFlag("pre_approve"), route = storage.defaultRoute()))
     val state = stateInternal.asStateFlow()
@@ -252,6 +255,44 @@ internal class TradeDesk(application: Application) : AndroidViewModel(applicatio
         require(input.tx.isNotBlank() || input.token.isNotBlank()) { "请输入代币地址或交易哈希" }
         readAnalysis(profile, input)
     }, done)
+
+    /**
+     * Inline EVM inspection for the notification detail panel without switching tabs or mutating TradeTab busy state.
+     */
+    suspend fun inspectEvmForPanel(input: TradeInput, forceRefresh: Boolean = false): Result<TradeAnalysis> = withContext(Dispatchers.IO) {
+        runCatching {
+            val profile = stateInternal.value.chains.firstOrNull { it.id == input.chain }
+                ?: error("不支持或未配置该 EVM 链（chainId=${input.chain ?: "?"}）")
+            require(input.tx.isNotBlank() || input.token.isNotBlank()) { "缺少交易哈希或代币地址" }
+            if (forceRefresh && input.tx.isNotBlank()) {
+                synchronized(analyses) { analyses.remove(input.copy(chain = profile.id)) }
+            }
+            readAnalysis(profile, input)
+        }
+    }
+
+    /**
+     * Inline BTC forensic inspection directly from Esplora mirrors (cached per txid, zero server load).
+     */
+    suspend fun inspectBtcForPanel(txid: String, actorAddress: String = "", forceRefresh: Boolean = false): Result<BtcInspection> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = txid.trim().lowercase()
+            require(clean.matches(Regex("[0-9a-f]{64}"))) { "缺少有效的 BTC 交易哈希" }
+            val cacheKey = "$clean:${actorAddress.trim().lowercase()}"
+            if (!forceRefresh) {
+                synchronized(btcInspections) {
+                    btcInspections[cacheKey]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.first < 120_000 }?.let {
+                        return@runCatching it.second
+                    }
+                }
+            }
+            BtcForensicInspector.inspect(clean, actorAddress).also { res ->
+                synchronized(btcInspections) {
+                    btcInspections[cacheKey] = android.os.SystemClock.elapsedRealtime() to res
+                }
+            }
+        }
+    }
 
     fun mintBurst(analysis: TradeAnalysis, count: Int, gas: Int, done: (List<TradeOrder>) -> Unit) {
         work({

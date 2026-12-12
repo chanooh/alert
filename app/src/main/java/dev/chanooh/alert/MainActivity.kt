@@ -474,12 +474,14 @@ private fun AlertHome(
     }
 
     detailItem?.let { item ->
+        val detailDigest = remember(item.id, item.message, item.title) { AlertSummaryDigest.parse(item) }
         AlertDetailSheet(
             item = item,
+            tradeDesk = tradeDesk,
             foldedSiblings = detailSiblings,
             nowMillis = nowMillis,
             onDismiss = { detailItemId = null },
-            onOpenTrade = TradeInput.alert(item)?.let { request ->
+            onOpenTrade = if (detailDigest.isBtc) null else TradeInput.alert(item)?.let { request ->
                 { tradeSeed = request; detailItemId = null; selectedTab = 2 }
             },
             onAcknowledgeCritical = { eventId ->
