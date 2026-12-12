@@ -75,7 +75,21 @@ struct DetailView: View {
                     foldedMintsCard
                 }
 
-                if appState.config.trade.enabled {
+                if digest.isBtc {
+                    BtcDetailCardView(
+                        item: item,
+                        digest: digest,
+                        onCopyText: { value, label in
+                            MacSystemActions.copyToPasteboard(value)
+                            appState.showToast("已复制\(label)")
+                        },
+                        onOpenUrl: { raw in
+                            if !MacSystemActions.openUrl(raw) {
+                                appState.showToast("无法打开链接")
+                            }
+                        }
+                    )
+                } else if appState.config.trade.enabled {
                     if (digest.actionKind == .mint || digest.actionKind == .paidContract || digest.actionKind == .paidCluster),
                        digest.chain?.isEvm == true, !digest.txHash.isEmpty {
                         QuickMintCardView(appState: appState, item: item, digest: digest)
@@ -580,46 +594,50 @@ private struct AlertHeroSummaryCard: View {
                 )
             }
 
-            // Row 4: Three Critical Identities (Token CA | Payer Wallet | Interacted Contract) — Pure Icon Actions
+            // Row 4: Three Critical Identities (Token CA / BTC Asset | Payer Wallet | Target)
             HStack(spacing: 8) {
                 IdentityChipCard(
-                    title: digest.tokenSymbol.isEmpty ? "代币 CA" : "代币 CA · \(digest.tokenSymbol)",
+                    title: digest.isBtc
+                        ? "资产 / 协议"
+                        : (digest.tokenSymbol.isEmpty ? "代币 CA" : "代币 CA · \(digest.tokenSymbol)"),
                     subtitle: digest.tokenName.isEmpty || digest.tokenName.lowercased() == digest.tokenSymbol.lowercased() ? nil : digest.tokenName,
                     address: digest.tokenAddress,
                     highlighted: !digest.tokenAddress.isEmpty,
                     accent: actionTint,
-                    copyHelp: "复制代币 CA",
+                    copyHelp: digest.isBtc ? "复制资产标识" : "复制代币 CA",
                     explorerUrl: digest.tokenExplorerUrl,
                     dexScreenerUrl: digest.dexScreenerUrl,
-                    onCopy: { onCopyText(digest.tokenAddress, "代币 CA") },
+                    onCopy: { onCopyText(digest.tokenAddress, digest.isBtc ? "资产标识" : "代币 CA") },
                     onOpenUrl: onOpenUrl,
-                    onOpenTradeDesk: digest.tokenAddress.isEmpty ? nil : onOpenTradeDeskWithToken
+                    onOpenTradeDesk: (digest.isBtc || digest.tokenAddress.isEmpty) ? nil : onOpenTradeDeskWithToken
                 )
 
                 IdentityChipCard(
-                    title: "付款钱包",
+                    title: digest.isBtc ? "发起钱包" : "付款钱包",
                     subtitle: nil,
                     address: digest.payerWallet,
                     highlighted: false,
                     accent: .accentColor,
-                    copyHelp: "复制付款钱包",
+                    copyHelp: digest.isBtc ? "复制发起钱包" : "复制付款钱包",
                     explorerUrl: digest.walletExplorerUrl,
                     dexScreenerUrl: "",
-                    onCopy: { onCopyText(digest.payerWallet, "付款钱包") },
+                    onCopy: { onCopyText(digest.payerWallet, digest.isBtc ? "发起钱包" : "付款钱包") },
                     onOpenUrl: onOpenUrl,
                     onOpenTradeDesk: nil
                 )
 
                 IdentityChipCard(
-                    title: digest.methodDisplayTitle.isEmpty ? "交互合约" : "交互合约 · \(digest.methodDisplayTitle)",
+                    title: digest.isBtc
+                        ? "目标地址"
+                        : (digest.methodDisplayTitle.isEmpty ? "交互合约" : "交互合约 · \(digest.methodDisplayTitle)"),
                     subtitle: digest.methodArgsSummary.isEmpty ? nil : digest.methodArgsSummary,
                     address: digest.targetContract,
                     highlighted: false,
                     accent: .secondary,
-                    copyHelp: "复制交互合约",
+                    copyHelp: digest.isBtc ? "复制目标地址" : "复制交互合约",
                     explorerUrl: digest.targetExplorerUrl,
                     dexScreenerUrl: "",
-                    onCopy: { onCopyText(digest.targetContract, "交互合约") },
+                    onCopy: { onCopyText(digest.targetContract, digest.isBtc ? "目标地址" : "交互合约") },
                     onOpenUrl: onOpenUrl,
                     onOpenTradeDesk: nil
                 )

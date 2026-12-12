@@ -111,9 +111,12 @@ final class WalletEventTests: XCTestCase {
         let item = AlertHistoryItem(id: "btc-1", level: .warning, title: "WalletMonitor · BTC 铸造 Commit",
                                     message: "btc · btc-mint-commit · mempool", createdAt: now, walletEvent: event)
         let digest = AlertSummaryDigest.parse(item)
+        XCTAssertTrue(digest.isBtc)
         XCTAssertEqual(digest.chainDisplayName, "BTC")
         XCTAssertEqual(digest.actionKind, .mint)
         XCTAssertEqual(digest.txExplorerUrl, "https://mempool.space/tx/\(txid)")
+        XCTAssertEqual(digest.walletExplorerUrl, "https://mempool.space/address/\(wallet)")
+        XCTAssertEqual(digest.dexScreenerUrl, "")
         XCTAssertEqual(digest.outLeg?.displayText, "0.005 BTC")
         XCTAssertEqual(AlertTextParser.filterHistory([item], filter: .all, category: .innerAndMint, query: "").map(\.id), ["btc-1"])
     }

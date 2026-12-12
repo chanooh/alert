@@ -265,23 +265,31 @@ public struct AlertSummaryDigest: Equatable, Sendable {
     public private(set) var blockHeight: Int? = nil
     public private(set) var blockHash: String? = nil
 
+    public var isBtc: Bool {
+        chainDisplayName.caseInsensitiveCompare("BTC") == .orderedSame
+    }
+
     public var tokenExplorerUrl: String {
-        guard !tokenAddress.isEmpty, let prefix = chain?.explorerTokenPrefix, !prefix.isEmpty else { return "" }
+        guard !isBtc, !tokenAddress.isEmpty, let prefix = chain?.explorerTokenPrefix, !prefix.isEmpty else { return "" }
         return prefix + tokenAddress
     }
 
     public var walletExplorerUrl: String {
-        guard !payerWallet.isEmpty, let prefix = chain?.explorerAddressPrefix, !prefix.isEmpty else { return "" }
+        guard !payerWallet.isEmpty else { return "" }
+        if isBtc { return "https://mempool.space/address/\(payerWallet)" }
+        guard let prefix = chain?.explorerAddressPrefix, !prefix.isEmpty else { return "" }
         return prefix + payerWallet
     }
 
     public var targetExplorerUrl: String {
-        guard !targetContract.isEmpty, let prefix = chain?.explorerAddressPrefix, !prefix.isEmpty else { return "" }
+        guard !targetContract.isEmpty else { return "" }
+        if isBtc { return "https://mempool.space/address/\(targetContract)" }
+        guard let prefix = chain?.explorerAddressPrefix, !prefix.isEmpty else { return "" }
         return prefix + targetContract
     }
 
     public var dexScreenerUrl: String {
-        guard !tokenAddress.isEmpty, let slug = chain?.dexScreenerSlug else { return "" }
+        guard !isBtc, !tokenAddress.isEmpty, let slug = chain?.dexScreenerSlug else { return "" }
         return "https://dexscreener.com/\(slug)/\(tokenAddress)"
     }
 
