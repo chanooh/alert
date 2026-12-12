@@ -1,0 +1,6 @@
+# Example only: replace the usernames and friend device ID before deployment.
+user mirror-publisher
+topic write alert/+/events
+
+user friend-reader
+topic read alert/friend-device-id/events

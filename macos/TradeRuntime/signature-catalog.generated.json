@@ -1,0 +1,798 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "signature": "buy(address,uint256,uint256)",
+      "abi": "function buy(address token, uint256 minOut, uint256 deadline) payable",
+      "sources": [
+        "ARCv2/flipt.fun/abi.js",
+        "Elysium/ASCIIENV/adapter.mjs"
+      ],
+      "names": [
+        [
+          "token"
+        ],
+        [
+          "minOut",
+          "usdcIn"
+        ],
+        [
+          "deadline",
+          "minTokensOut"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256,address)",
+      "abi": "function buy(uint256 minTokensOut, address recipient) payable",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "minTokensOut"
+        ],
+        [
+          "recipient"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256,bytes32)",
+      "abi": "function buy(uint256 minTokensOut, bytes32 refCode) payable returns (uint256 tokensOut)",
+      "sources": [
+        "StonkBrokers/hot-path.js"
+      ],
+      "names": [
+        [
+          "minTokensOut"
+        ],
+        [
+          "refCode"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256,uint256,address,uint256,bool)",
+      "abi": "function buy(uint256 maximum, uint256 minimum, address recipient, uint256 deadline, bool expectedActive) returns (uint256 spent, uint256 out)",
+      "sources": [
+        "Runup/auto-abi.json",
+        "Runup/auto-trade.mjs",
+        "Runup/fast-core.mjs",
+        "Runup/fixed-abi.json",
+        "Runup/verify-sell-replay.mjs",
+        "Runup/verify-trade-profile.mjs"
+      ],
+      "names": [
+        [
+          "maximum"
+        ],
+        [
+          "minimum"
+        ],
+        [
+          "recipient"
+        ],
+        [
+          "deadline"
+        ],
+        [
+          "expectedActive"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256,uint256,uint256)",
+      "abi": "function buy(uint256 poolId, uint256 amountIn, uint256 minAmountOut) payable",
+      "sources": [
+        "FullFun/adapter.mjs"
+      ],
+      "names": [
+        [
+          "poolId"
+        ],
+        [
+          "amountIn"
+        ],
+        [
+          "minAmountOut"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256,uint256)",
+      "abi": "function buy(uint256 minTokensOut, uint256 deadline) payable returns (uint256 tokenAmount)",
+      "sources": [
+        "Elysium/CorePad/buyer-core.mjs",
+        "Unipeg/abi.js",
+        "VibeVibe-mainnet/abis.js",
+        "VibeVibe-testnet/abis.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "maxTotalCost",
+          "minTokensOut",
+          "usdcIn"
+        ],
+        [
+          "deadline",
+          "minTokensOut"
+        ]
+      ]
+    },
+    {
+      "signature": "buy(uint256)",
+      "abi": "function buy(uint256 minTokensOut) payable returns (uint256)",
+      "sources": [
+        "Candle/trade.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "minTokensOut"
+        ]
+      ]
+    },
+    {
+      "signature": "buyByBudget(address,uint256,uint256,uint256,bytes)",
+      "abi": "function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes proof) payable",
+      "sources": [
+        "FourMemeAgent/core.mjs"
+      ],
+      "names": [
+        [
+          "token"
+        ],
+        [
+          "maxPayAmount"
+        ],
+        [
+          "minAmountOut"
+        ],
+        [
+          "options"
+        ],
+        [
+          "proof"
+        ]
+      ]
+    },
+    {
+      "signature": "buyEth(uint256,uint256,bytes32,address)",
+      "abi": "function buyEth(uint256 id, uint256 minTokensOut, bytes32 ref, address recipient) payable returns (uint256)",
+      "sources": [
+        "StonkSafeLaunch/preflight-buy.js"
+      ],
+      "names": [
+        [
+          "id"
+        ],
+        [
+          "minTokensOut"
+        ],
+        [
+          "ref"
+        ],
+        [
+          "recipient"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactIn(address,uint256,address)",
+      "abi": "function buyExactIn(address _token, uint256 _amountOutMin, address _tradeReferrer) payable",
+      "sources": [
+        "RHdotfun/abi.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "_token",
+          "token"
+        ],
+        [
+          "_amountOutMin",
+          "minOut"
+        ],
+        [
+          "_tradeReferrer",
+          "tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactIn(address,uint256)",
+      "abi": "function buyExactIn(address _token, uint256 _amountOutMin) payable",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_token"
+        ],
+        [
+          "_amountOutMin"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactIn(uint256,address)",
+      "abi": "function buyExactIn(uint256 _amountOutMin, address _tradeReferrer) payable returns (uint256 collateralToPayWithFee, uint256 tradeFee)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_amountOutMin"
+        ],
+        [
+          "_tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactIn(uint256,uint256,address,uint256)",
+      "abi": "function buyExactIn(uint256 maxPairIn, uint256 minNetOut, address recipient, uint256 deadline) payable",
+      "sources": [
+        "VibeVibe-mainnet/abis.js"
+      ],
+      "names": [
+        [
+          "maxPairIn"
+        ],
+        [
+          "minNetOut"
+        ],
+        [
+          "recipient"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactInWithRecipient(address,address,uint256,address)",
+      "abi": "function buyExactInWithRecipient(address token, address recipient, uint256 minOut, address tradeReferrer) payable returns (uint256 tokensOut)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "token"
+        ],
+        [
+          "recipient"
+        ],
+        [
+          "minOut"
+        ],
+        [
+          "tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactNative(address,uint256,address)",
+      "abi": "function buyExactNative(address tokenOut, uint256 amountOutMinimum, address recipient) payable returns (uint256 amountOut)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "tokenOut"
+        ],
+        [
+          "amountOutMinimum"
+        ],
+        [
+          "recipient"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactOut(address,uint256,uint256,address)",
+      "abi": "function buyExactOut(address _token, uint256 _tokenAmount, uint256 _maxCollateralAmount, address _tradeReferrer) payable",
+      "sources": [
+        "RHdotfun/abi.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "_token",
+          "token"
+        ],
+        [
+          "_tokenAmount",
+          "tokenAmount"
+        ],
+        [
+          "_maxCollateralAmount",
+          "maxEth"
+        ],
+        [
+          "_tradeReferrer",
+          "tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactOut(address,uint256,uint256)",
+      "abi": "function buyExactOut(address _token, uint256 _tokenAmount, uint256 _maxCollateralAmount) payable",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_token"
+        ],
+        [
+          "_tokenAmount"
+        ],
+        [
+          "_maxCollateralAmount"
+        ]
+      ]
+    },
+    {
+      "signature": "buyExactOut(uint256,uint256,address)",
+      "abi": "function buyExactOut(uint256 _tokenAmount, uint256 _maxCollateralAmount, address _tradeReferrer) payable returns (uint256 collateralToPayWithFee, uint256 tradeFee, uint256 firstFee)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_tokenAmount"
+        ],
+        [
+          "_maxCollateralAmount"
+        ],
+        [
+          "_tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "buyTokens(address,uint256,uint256)",
+      "abi": "function buyTokens(address, uint256, uint256)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "signature": "buyTokens(uint256)",
+      "abi": "function buyTokens(uint256 minTokensOut) payable",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "minTokensOut"
+        ]
+      ]
+    },
+    {
+      "signature": "buyWithQuote(uint256,uint256,bytes32)",
+      "abi": "function buyWithQuote(uint256 quoteIn, uint256 minTokensOut, bytes32 refCode) returns (uint256 tokensOut)",
+      "sources": [
+        "StonkBrokers/hot-path.js"
+      ],
+      "names": [
+        [
+          "quoteIn"
+        ],
+        [
+          "minTokensOut"
+        ],
+        [
+          "refCode"
+        ]
+      ]
+    },
+    {
+      "signature": "buyWithQuote(uint256,uint256)",
+      "abi": "function buyWithQuote(uint256 quoteIn, uint256 minTokensOut)",
+      "sources": [
+        "Candle/trade.js"
+      ],
+      "names": [
+        [
+          "quoteIn"
+        ],
+        [
+          "minTokensOut"
+        ]
+      ]
+    },
+    {
+      "signature": "sell(address,uint256,uint256,uint256)",
+      "abi": "function sell(address token, uint256 amount, uint256 minOut, uint256 deadline) returns (uint256)",
+      "sources": [
+        "Elysium/ASCIIENV/adapter.mjs"
+      ],
+      "names": [
+        [
+          "token"
+        ],
+        [
+          "amount"
+        ],
+        [
+          "minOut"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "sell(uint256,uint256,address,uint256,bool)",
+      "abi": "function sell(uint256 input, uint256 minimum, address recipient, uint256 deadline, bool expectedActive) returns (uint256 out)",
+      "sources": [
+        "Runup/auto-abi.json",
+        "Runup/fixed-abi.json",
+        "Runup/verify-sell-replay.mjs",
+        "Runup/verify-trade-profile.mjs"
+      ],
+      "names": [
+        [
+          "input"
+        ],
+        [
+          "minimum"
+        ],
+        [
+          "recipient"
+        ],
+        [
+          "deadline"
+        ],
+        [
+          "expectedActive"
+        ]
+      ]
+    },
+    {
+      "signature": "sell(uint256,uint256,address,uint256)",
+      "abi": "function sell(uint256, uint256, address, uint256)",
+      "sources": [
+        "Elysium/ElysiumMeme/emergency-sell.mjs",
+        "Elysium/ElysiumMeme/liquidity-seller.mjs"
+      ],
+      "names": [
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "signature": "sell(uint256,uint256,uint256)",
+      "abi": "function sell(uint256 tokenAmount, uint256 minEthOut, uint256 deadline) returns (uint256 ethReceived)",
+      "sources": [
+        "VibeVibe-testnet/abis.js"
+      ],
+      "names": [
+        [
+          "tokenAmount"
+        ],
+        [
+          "minEthOut"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "sell(uint256,uint256)",
+      "abi": "function sell(uint256 tokensIn, uint256 minUsdcOut)",
+      "sources": [
+        "Candle/sell-vlad.js",
+        "Candle/take-profit.js",
+        "Candle/trade.js",
+        "StonkBrokers/hot-path.js",
+        "Unipeg/abi.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "tokenAmount",
+          "tokensIn"
+        ],
+        [
+          "minEthOut",
+          "minQuoteOut",
+          "minUSDCOut",
+          "minUsdcOut"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactIn(address,uint256,uint256,address)",
+      "abi": "function sellExactIn(address _token, uint256 _tokenAmount, uint256 _amountCollateralMin, address _tradeReferrer)",
+      "sources": [
+        "RHdotfun/abi.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "_token",
+          "token"
+        ],
+        [
+          "_tokenAmount",
+          "tokenAmount"
+        ],
+        [
+          "_amountCollateralMin",
+          "minEth"
+        ],
+        [
+          "_tradeReferrer",
+          "tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactIn(address,uint256,uint256)",
+      "abi": "function sellExactIn(address _token, uint256 _tokenAmount, uint256 _amountCollateralMin)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_token"
+        ],
+        [
+          "_tokenAmount"
+        ],
+        [
+          "_amountCollateralMin"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactIn(uint256,uint256,address)",
+      "abi": "function sellExactIn(uint256 _tokenAmount, uint256 _amountCollateralMin, address _tradeReferrer) returns (uint256 collateralToReceiveMinusFee, uint256 tradeFee)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_tokenAmount"
+        ],
+        [
+          "_amountCollateralMin"
+        ],
+        [
+          "_tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactOut(address,uint256,uint256,address)",
+      "abi": "function sellExactOut(address _token, uint256 _tokenAmountMax, uint256 _amountCollateral, address _tradeReferrer)",
+      "sources": [
+        "RHdotfun/abi.js",
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "_token",
+          "token"
+        ],
+        [
+          "_tokenAmountMax",
+          "ethAmount"
+        ],
+        [
+          "_amountCollateral",
+          "maxTokens"
+        ],
+        [
+          "_tradeReferrer",
+          "tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactOut(address,uint256,uint256)",
+      "abi": "function sellExactOut(address _token, uint256 _tokenAmountMax, uint256 _amountCollateral)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_token"
+        ],
+        [
+          "_tokenAmountMax"
+        ],
+        [
+          "_amountCollateral"
+        ]
+      ]
+    },
+    {
+      "signature": "sellExactOut(uint256,uint256,address)",
+      "abi": "function sellExactOut(uint256 _tokenAmountMax, uint256 _amountCollateral, address _tradeReferrer) returns (uint256 collateralToReceiveMinusFee, uint256 tokensOut, uint256 tradeFee)",
+      "sources": [
+        "RHdotfun/abi.js"
+      ],
+      "names": [
+        [
+          "_tokenAmountMax"
+        ],
+        [
+          "_amountCollateral"
+        ],
+        [
+          "_tradeReferrer"
+        ]
+      ]
+    },
+    {
+      "signature": "sellTokens(address,uint256,uint256)",
+      "abi": "function sellTokens(address, uint256, uint256)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "signature": "sellTokens(uint256,uint256)",
+      "abi": "function sellTokens(uint256 tokenAmount, uint256 minArcOut)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "tokenAmount"
+        ],
+        [
+          "minArcOut"
+        ]
+      ]
+    },
+    {
+      "signature": "swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)",
+      "abi": "function swapExactETHForTokensSupportingFeeOnTransferTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "amountOutMin"
+        ],
+        [
+          "path"
+        ],
+        [
+          "to"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "swapExactInput(address,bool,uint256,uint256,uint256)",
+      "abi": "function swapExactInput(address token, bool buy, uint256 amount, uint256 minimum, uint256 deadline) payable returns (uint256)",
+      "sources": [
+        "Potato/core.js"
+      ],
+      "names": [
+        [
+          "token"
+        ],
+        [
+          "buy"
+        ],
+        [
+          "amount"
+        ],
+        [
+          "minimum"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,address,uint256,uint256)",
+      "abi": "function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, address team, uint256 teamRatePercent, uint256 deadline)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "amountIn"
+        ],
+        [
+          "amountOutMin"
+        ],
+        [
+          "path"
+        ],
+        [
+          "to"
+        ],
+        [
+          "team"
+        ],
+        [
+          "teamRatePercent"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)",
+      "abi": "function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline)",
+      "sources": [
+        "FourMemeAgent/seller/core.mjs"
+      ],
+      "names": [
+        [
+          "amountIn"
+        ],
+        [
+          "amountOutMin"
+        ],
+        [
+          "path"
+        ],
+        [
+          "to"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    },
+    {
+      "signature": "swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,address,uint256,uint256)",
+      "abi": "function swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, address team, uint256 teamRatePercent, uint256 deadline)",
+      "sources": [
+        "arc/launchpads/abis.js"
+      ],
+      "names": [
+        [
+          "amountIn"
+        ],
+        [
+          "amountOutMin"
+        ],
+        [
+          "path"
+        ],
+        [
+          "to"
+        ],
+        [
+          "team"
+        ],
+        [
+          "teamRatePercent"
+        ],
+        [
+          "deadline"
+        ]
+      ]
+    }
+  ]
+}

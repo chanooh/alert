@@ -1,0 +1,11 @@
+{
+  "id": "fixture-1",
+  "deviceId": "device-1",
+  "level": "info",
+  "title": "WalletMonitor",
+  "message": "legacy body",
+  "createdAt": 1710000000000,
+  "walletEvent": "eyJ2ZXJzaW9uIjoxLCJldmVudElkIjoiZXZlbnQtMSIsImZhbWlseSI6ImV2bSIsImNoYWluIjoiYnNjIiwidHhJZCI6IjB4YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImJsb2NrSGVpZ2h0Ijo1OCwib2JzZXJ2ZWRBdCI6MTcxMDAwMDAwMDAwMCwia2luZCI6InN3YXAiLCJncm91cHMiOlsia25vd24iXSwiZGlyZWN0aW9uIjoic2VsbCIsInN0YXRlIjoidGVudGF0aXZlIiwiY2hhaW5JZCI6NTYsIndhbGxldCI6IjB4YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsImFzc2V0IjoiMHhjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjIiwicHJvdG9jb2wiOiJCaW5hbmNlIERFWCIsImZsb3dzIjpbeyJkaXJlY3Rpb24iOiJpbiIsImFzc2V0IjoibmF0aXZlIiwiYXRvbXMiOiIxMjMwMDAwMDAwMDAwMDAwMDAwIiwic3ltYm9sIjoiQk5CIiwiZGVjaW1hbHMiOjE4fV19",
+  "signature": "43c3e2af8bb45de11f3d4571ed55b56a55a3fc5197fed17b52a8bb99726e68ac",
+  "walletEventSignature": "6c36d2c81aaa08a2c957f77725f88fa6bd034b557dbcbfc4007322525bbc92b2"
+}
