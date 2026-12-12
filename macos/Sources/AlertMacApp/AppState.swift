@@ -76,6 +76,9 @@ final class AppState: ObservableObject {
     @Published private(set) var walletRefreshDate: Date?
     @Published private(set) var txEnrichments: [String: AlertTxEnrichment] = [:]
     private var txEnrichmentInFlight: Set<String> = []
+    @Published private(set) var btcInspections: [String: BtcTxInspection] = [:]
+    @Published private(set) var btcInspectionErrors: [String: String] = [:]
+    private var btcInspectionInFlight: Set<String> = []
     private var txEnrichmentTimes: [String: Date] = [:]
     private var walletRefreshAttempt: Date?
     private var queuedPortfolioSync = false
@@ -487,6 +490,29 @@ final class AppState: ObservableObject {
             let savedAt = Date()
             txEnrichmentStore.save(result, for: key, at: savedAt)
             cacheEnrichment(result, key: key, date: savedAt)
+        }
+    }
+
+    func btcInspection(for txHash: String) -> BtcTxInspection? {
+        let key = txHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return btcInspections[key]
+    }
+
+    func loadBtcInspectionIfNeeded(txHash: String, wallet: String = "", force: Bool = false) async {
+        let key = txHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard key.count == 64 else { return }
+        if !force, let existing = btcInspections[key], existing.confirmed { return }
+        guard !btcInspectionInFlight.contains(key) else { return }
+        btcInspectionInFlight.insert(key)
+        btcInspectionErrors.removeValue(forKey: key)
+        defer { btcInspectionInFlight.remove(key) }
+        if let result = await tradeEngine.inspectBtc(txHash: key, wallet: wallet) {
+            if btcInspections.count >= 120, let oldest = btcInspections.keys.first {
+                btcInspections.removeValue(forKey: oldest)
+            }
+            btcInspections[key] = result
+        } else {
+            btcInspectionErrors[key] = "本地 Esplora 镜像解析超时或失败，点击刷新重试"
         }
     }
 

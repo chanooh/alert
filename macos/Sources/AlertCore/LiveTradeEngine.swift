@@ -462,6 +462,17 @@ public actor LiveTradeEngine: TradeEngine {
         await replaceTransaction(method: "speedUp", chainId: chainId, txHash: txHash, gasBumpBps: gasBumpBps, label: "加速", settings: settings)
     }
 
+    public func inspectBtc(txHash: String, wallet: String) async -> BtcTxInspection? {
+        do {
+            var params: [String: Any] = ["txHash": txHash]
+            if !wallet.isEmpty { params["wallet"] = wallet }
+            let data = try await worker.call(method: "btc:inspect", params: params, timeout: .seconds(16))
+            return try JSONDecoder().decode(BtcTxInspection.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
     public func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment? {
         do {
             var params: [String: Any] = ["chainId": chainId, "txHash": txHash]

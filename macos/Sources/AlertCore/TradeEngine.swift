@@ -148,6 +148,7 @@ public protocol TradeEngine: Sendable {
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus?
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord]
     func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment?
+    func inspectBtc(txHash: String, wallet: String) async -> BtcTxInspection?
     func analyzeMint(chainId: Int, txHash: String, wallet: String, settings: TradeSettings) async -> MintAnalysisSnapshot
     func executeMint(analysisId: String, chainId: Int, count: Int, gas: GasPreset, settings: TradeSettings) async -> MintBurstExecutionResult
     func portfolio(chainId: Int?, settings: TradeSettings, discoverHoldings: Bool) async -> TradePortfolioSnapshot
@@ -165,6 +166,7 @@ public extension TradeEngine {
     func transactionStatus(chainId: Int, txHash: String, settings: TradeSettings) async -> TradeExecutionStatus? { nil }
     func transactionHistory(chainId: Int, token: String, settings: TradeSettings) async -> [TradeHistoryRecord] { [] }
     func txDigest(chainId: Int, txHash: String, wallet: String, token: String, blockHeight: Int?, blockHash: String?, settings: TradeSettings) async -> AlertTxEnrichment? { nil }
+    func inspectBtc(txHash: String, wallet: String) async -> BtcTxInspection? { nil }
     func analyzeMint(chainId: Int, txHash: String, wallet: String, settings: TradeSettings) async -> MintAnalysisSnapshot {
         MintAnalysisSnapshot(chainId: chainId, txHash: txHash, reason: "当前引擎不支持 Mint 解析")
     }

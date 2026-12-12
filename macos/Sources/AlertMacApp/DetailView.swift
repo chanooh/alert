@@ -77,6 +77,7 @@ struct DetailView: View {
 
                 if digest.isBtc {
                     BtcDetailCardView(
+                        appState: appState,
                         item: item,
                         digest: digest,
                         onCopyText: { value, label in
