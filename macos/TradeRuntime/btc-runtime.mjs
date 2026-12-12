@@ -202,8 +202,8 @@ export function decodeRunestone(opReturnHex) {
       terms: (flags & 2n) === 2n,
       divisibility: fields.get(1n)?.[0] != null ? Number(fields.get(1n)[0]) : 0,
       premine: fields.get(6n)?.[0]?.toString() ?? null,
-      amount: fields.get(8n)?.[0]?.toString() ?? null,
-      cap: fields.get(10n)?.[0]?.toString() ?? null,
+      cap: fields.get(8n)?.[0]?.toString() ?? null,
+      amount: fields.get(10n)?.[0]?.toString() ?? null,
     };
   }
   const hasProtostone = fields.has(16383n);

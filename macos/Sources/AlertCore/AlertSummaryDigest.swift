@@ -797,6 +797,17 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             return AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress,
                                 isEstimated: estimatedIncoming, rawAmount: leg.rawAmount)
         }
+        let estimatedOutgoing = outgoing?.asset == "native" && (
+            ["lifi-swap+wallet-flow+native-estimated", "dbc-swap+mint-account+asset-flow"].contains(event.confidence ?? "") ||
+            (event.reason?.contains("估计流出") ?? false) ||
+            (event.reason?.contains("未扣退款") ?? false) ||
+            (event.reason?.contains("可能包含费用") ?? false)
+        )
+        let outgoingLeg: AlertFlowLeg? = outgoing.map { flow in
+            let leg = flow.display
+            return AlertFlowLeg(amountText: leg.amountText, symbol: leg.symbol, assetAddress: leg.assetAddress,
+                                isEstimated: estimatedOutgoing, rawAmount: leg.rawAmount)
+        }
         let isBtc = event.family == "btc" || event.chain == "btc"
         let explorer = isBtc ? "https://mempool.space/tx/" : (chain?.explorerTxPrefix ?? "")
         let chainLabel = isBtc ? "BTC" : (custom?.name ?? chain?.displayName ?? event.chain)
@@ -807,7 +818,7 @@ public struct AlertSummaryDigest: Equatable, Sendable {
             methodSelector: event.selector ?? "", methodSignature: "", methodArgsSummary: "", tokenAddress: token,
             tokenSymbol: event.flows.first { $0.asset == token }?.symbol ?? knownQuoteSymbol(token, chainId: id) ?? "",
             tokenName: "", txHash: event.txId, txExplorerUrl: explorer.isEmpty ? "" : explorer + event.txId,
-            destinationChain: event.destination ?? "", outLeg: outgoing?.display, inLeg: incomingLeg,
+            destinationChain: event.destination ?? "", outLeg: outgoingLeg, inLeg: incomingLeg,
             walletTokenBalance: nil, myTokenBalance: nil, reasonNote: event.reason ?? "",
             hasRawAtomicUnits: [outgoing, incoming].compactMap { $0 }.contains { $0.decimals == nil },
             blockHeight: event.blockHeight, blockHash: event.blockHash

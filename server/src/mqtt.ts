@@ -25,7 +25,7 @@ export class AlertMqttPublisher {
       });
       this.client.on("error", () => {});
       this.client.on("message", (topic, payload) => {
-        void this.acknowledgementHandler?.(topic, payload);
+        this.handleMessage(topic, payload);
       });
     }
 
@@ -61,6 +61,14 @@ export class AlertMqttPublisher {
 
   isConnected(): boolean {
     return this.client?.connected === true;
+  }
+
+  handleMessage(topic: string, payload: Buffer): void {
+    void Promise.resolve()
+      .then(() => this.acknowledgementHandler?.(topic, payload))
+      .catch((error) => {
+        console.error("MQTT acknowledgement handler failed", error);
+      });
   }
 
   async publish(alert: SignedAlert): Promise<void> {

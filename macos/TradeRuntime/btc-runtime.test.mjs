@@ -19,8 +19,8 @@ test('decodeRunestone decodes Mint 1:0 UNCOMMON•GOODS, Etching, and Edicts', (
   const etch = decodeRunestone('6a5d090203040008640ae807');
   assert.equal(etch.action, 'etch');
   assert.equal(etch.etching.name, 'A');
-  assert.equal(etch.etching.amount, '100');
-  assert.equal(etch.etching.cap, '1000');
+  assert.equal(etch.etching.cap, '100');
+  assert.equal(etch.etching.amount, '1000');
 
   const edict = decodeRunestone('6a5d0800c0a23303f40301');
   assert.equal(edict.action, 'transfer');
